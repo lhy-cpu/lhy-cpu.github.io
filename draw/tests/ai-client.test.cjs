@@ -8,7 +8,7 @@ function client(fetch) {
   vm.runInNewContext(source, context);
   return context.window.FlowSketchAIClient;
 }
-const config = { apiUrl: 'https://api.example/v1', key: 'secret-key', model: 'model', stream: false, mode: 'text', timeoutSeconds: 600, historyTurns: 100 };
+const config = { apiUrl: 'https://api.example/v1', key: 'secret-key', model: 'model', stream: false, mode: 'text', timeoutSeconds: 600, contextTokens: 128000, compressPercent: 80 };
 function request(api, overrides = {}) { return api.complete({ config: { ...config, ...overrides.config }, messages: [], ...overrides }); }
 function wire(content = '你好', finish = 'stop', toolCalls) {
   return { choices: [{ message: { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) }, finish_reason: finish }] };
@@ -67,7 +67,7 @@ test('JSON result and safe fetch options, tool mode gated', async () => {
   assert.equal(JSON.parse(seen[0].body).stream, false);
   assert.equal('tools' in JSON.parse(seen[0].body), false);
   assert.equal('timeoutSeconds' in JSON.parse(seen[0].body), false);
-  assert.equal('historyTurns' in JSON.parse(seen[0].body), false);
+  assert.equal('contextTokens' in JSON.parse(seen[0].body), false);
   const tools = [{ type: 'function', function: { name: 'draw' } }];
   await api.complete({ config: { ...config, mode: 'tools', key: '' }, messages: [], tools });
   assert.deepEqual(JSON.parse(seen[1].body).tools, tools);
@@ -356,4 +356,34 @@ test('HTTPS pages flag plain HTTP endpoints as mixed content without sending, ex
   assert.deepEqual(plain(await api.checkDirect({ ...config, apiUrl: 'http://127.0.0.1:11434/v1' })), { ok: true, status: 200 });
   await assert.rejects(api.checkDirect({ ...config, model: ' ' }), /模型名/);
   assert.equal(count, 1);
+});
+
+test('usage and prompt cache parameters: stream usage, per-conversation cache key, tool_choice none', async () => {
+  const bodies = [];
+  const payload = event({ content: '好' }, 'stop') + 'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":1024}}}\n\ndata: [DONE]\n\n';
+  const api = client(async (_url, options) => { bodies.push(JSON.parse(options.body)); return stream(payload, [64]); });
+  const reply = await api.complete({ config: { ...config, stream: true, mode: 'tools' }, messages: [], tools: [], toolChoice: 'none', cacheKey: 'flowsketch-abc' });
+  assert.deepEqual(bodies[0].stream_options, { include_usage: true });
+  assert.equal(bodies[0].prompt_cache_key, 'flowsketch-abc');
+  assert.equal(bodies[0].tool_choice, 'none');
+  assert.equal(reply.usage.prompt_tokens_details.cached_tokens, 1024);
+  assert.deepEqual(plain(reply), { role: 'assistant', content: '好' }, 'usage is metadata and is never echoed back as history');
+  const usage = await client(async () => json({ ...wire(), usage: { prompt_tokens: 7, completion_tokens: 1 } })).complete({ config, messages: [] });
+  assert.equal(usage.usage.prompt_tokens, 7);
+  await client(async (_url, options) => { bodies.push(JSON.parse(options.body)); return json(wire()); }).complete({ config, messages: [] });
+  assert.equal('stream_options' in bodies.at(-1), false);assert.equal('prompt_cache_key' in bodies.at(-1), false);
+});
+
+test('an endpoint that rejects the optional cache parameters is retried once without them and remembered', async () => {
+  const bodies = [];
+  const reject = () => new Response(JSON.stringify({ error: { message: 'Unrecognized request argument supplied: prompt_cache_key' } }), { status: 400 });
+  const api = client(async (_url, options) => { const body = JSON.parse(options.body); bodies.push(body); return 'prompt_cache_key' in body ? reject() : json(wire()); });
+  assert.deepEqual(plain(await api.complete({ config, messages: [], cacheKey: 'k' })), { role: 'assistant', content: '你好' });
+  assert.equal(bodies.length, 2);
+  await api.complete({ config, messages: [], cacheKey: 'k' });
+  assert.equal(bodies.length, 3);assert.equal('prompt_cache_key' in bodies[2], false);
+  const other = client(async (_url, options) => { bodies.push(JSON.parse(options.body)); return new Response('{"error":{"message":"invalid model"}}', { status: 400 }); });
+  const before = bodies.length;
+  await assert.rejects(other.complete({ config, messages: [], cacheKey: 'k' }), /HTTP 400/);
+  assert.equal(bodies.length - before, 1, 'unrelated 400 errors are not retried');
 });

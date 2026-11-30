@@ -29,6 +29,7 @@ This diagram uses a 16:9 canvas and was drawn and exported with the FlowSketch o
 - Multiple selection, alignment, even distribution, layer ordering, rotation, and eight-direction resizing
 - 120 built-in color themes that can be applied to the entire drawing or only the current selection
 - Undo, redo, copy, paste, a canvas context menu, and common keyboard shortcuts
+- Layered picking for overlapping elements: click again at the same spot to select the next layer down, or right-click › Select Precisely to pick and preview a layer by name; dragging a selected element never re-selects the one above it
 - Native PPTX, SVG, PNG, and JSON export
 - Multi-file browser storage, drag-and-drop import, and autosave
 - Optional AI assistant with canvas editing, streaming responses, tool calling, and image input
@@ -89,7 +90,7 @@ Enable **Model supports image input** to attempt a canvas screenshot when sendin
 
 Select elements and use **Send elements to chat** to specify targets. Automatic screenshots use the target bounds with surrounding padding. Reference images, screenshots, and pending attachments support zoom and region cropping; tools mode can inspect regions through `view_canvas` and `view_reference`. Specifying targets does not restrict structural context to those elements: the current canvas structure is still sent.
 
-AI edits validate fields, references, and drawing budgets, and support undo/redo. Manual edits or file changes prevent stale replies from overwriting the new state. Each message allows up to eight model calls and four screenshot attempts, sharing the configured total timeout and Stop control. Conversation and screenshots stay in page memory and disappear on refresh. See [AI.md](AI.md) for settings, image limits, region coordinates, and API requirements (Chinese).
+AI edits validate fields, references, and drawing budgets, and support undo/redo. Manual edits or file changes prevent stale replies from overwriting the new state. Each message allows up to eight model calls and four screenshot attempts, sharing the configured total timeout and Stop control. The conversation is append-only so the API's prompt cache can be reused; when it reaches the configured share of the context window, older screenshots and tool results are pruned first, then older turns are compacted into a handoff summary. Conversation and screenshots stay in page memory and disappear on refresh. See [AI.md](AI.md) for settings, image limits, region coordinates, and API requirements (Chinese).
 
 For direct cross-origin connections, the API must allow the page origin and `Content-Type` / `Authorization` headers through CORS. HTTPS pages may also block ordinary non-loopback HTTP endpoints. After a network/CORS failure, click **“使用本地转发” (Use local relay)**, or open download help from AI settings. The centered help dialog automatically selects the current Windows/macOS/Linux tab and lets you switch manually. Download **one standalone service file** for your existing environment: [server.ps1](tools/local-relay/server.ps1) for built-in Windows PowerShell/.NET, [server.cjs](tools/local-relay/server.cjs) for Node.js on macOS/Linux or other systems, or [server.py](tools/local-relay/server.py) if you have Python 3 instead. Each file runs independently, without a ZIP, launcher, or automatic installation.
 
@@ -131,6 +132,8 @@ On first use of the new file library, a project saved by an older version in `lo
 | Duplicate | `Ctrl+D` |
 | Delete elements | `Delete` or `Backspace` |
 | Multi-select | `Shift` + click, or drag a selection box |
+| Select the next overlapping layer | Click again at the same spot (wraps to the top after the bottom layer) |
+| Pick a layer precisely | Right-click › 精确选择 (Select Precisely); hover to preview, click to select |
 | Nudge / fast move | Arrow keys / `Shift` + arrow keys |
 | Pan the canvas | Hold Space and drag, or use the middle mouse button |
 | Snap rotation angle | Hold `Shift` while dragging the rotation handle |

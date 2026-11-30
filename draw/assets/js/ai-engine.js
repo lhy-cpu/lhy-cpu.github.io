@@ -224,6 +224,27 @@
     if(Object.hasOwn(snapshot,'selection'))context.selection=clone(snapshot.selection);
     return context;
   }
+  // Compact edit result: only what a batch changed, in describe()'s normalized shape, so each
+  // tool result stays small when first sent instead of repeating the whole canvas.
+  function changes(before,after) {
+    const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),ids=list=>list.map(item=>item.id);
+    const delta=(was=[],now=[])=>{
+      const old=new Map(was.map(item=>[item.id,item])),next=new Set(ids(now)),out={};
+      const added=now.filter(item=>!old.has(item.id)),updated=now.filter(item=>old.has(item.id)&&!same(old.get(item.id),item)),removed=ids(was.filter(item=>!next.has(item.id)));
+      if(added.length)out.added=added;if(updated.length)out.updated=updated;if(removed.length)out.removed=removed;
+      return out;
+    };
+    const result={ok:true,elementCount:after.elements.length,groupCount:(after.groups||[]).length};
+    const elements=delta(before.elements,after.elements),groups=delta(before.groups,after.groups);
+    if(Object.keys(elements).length)result.elements=elements;
+    if(Object.keys(groups).length)result.groups=groups;
+    if(!same(before.canvas,after.canvas))result.canvas=clone(after.canvas);
+    if(before.name!==after.name)result.name=after.name;
+    const now=new Set(ids(after.elements)),old=new Set(ids(before.elements));
+    const expected=[...ids(before.elements).filter(id=>now.has(id)),...ids(after.elements).filter(id=>!old.has(id))];
+    if(!same(expected,ids(after.elements)))result.layerOrder=ids(after.elements);
+    return result;
+  }
   // Describe the same field rules used by validation, for prompts and tool schemas.
   function contract() {
     const identifier={type:'string',minLength:1,maxLength:80,pattern:'^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$',not:{enum:['__proto__','constructor','prototype']}};
@@ -257,5 +278,5 @@
       operationFields:{add:['op','element'],update:['op','id','changes'],delete:['op','id'],canvas:['op','changes'],rename:['op','name'],clear:['op'],group:['op','id','changes'],ungroup:['op','id']}
     };
   }
-  root.FlowSketchAIEngine=Object.freeze({apply,describe,contract});
+  root.FlowSketchAIEngine=Object.freeze({apply,describe,changes,contract});
 })(typeof window==='undefined'?globalThis:window);

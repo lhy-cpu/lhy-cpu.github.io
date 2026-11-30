@@ -18,7 +18,7 @@ function element() {
     children: [],
     classList: {
       add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
-      toggle(name, state) { if (state) classes.add(name); else classes.delete(name); },
+      toggle(name, state) { if (state) classes.add(name); else classes.delete(name); }, contains(name) { return classes.has(name); },
     },
     addEventListener(type, handler) { listeners.set(type, handler); },
     emit(type, event = {}) { return listeners.get(type)?.({ preventDefault() {}, ...event }); },
@@ -31,10 +31,14 @@ function element() {
   };
 }
 
+// Each user turn carries the canvas context ahead of the user's own words.
+const transmittedImages = messages => messages.flatMap(m=>Array.isArray(m.content)?m.content.filter(p=>p.type==='image_url').map(p=>p.image_url.url):[]);
+const stripContext = content => typeof content === 'string' ? content.replace(/^canvas-context\n\n用户消息：\n/, '') : content;
+
 function harness(saved, complete = async () => ({ content: '完成' }), apply = () => ({}), dimensions = [100,100], options = {}) {
   const nodes = new Map();
   const get = id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); };
-  const stored = new Map(saved === undefined ? [] : [[storageKey, JSON.stringify(saved)]]);
+  const stored = new Map([...(saved === undefined ? [] : [[storageKey, JSON.stringify(saved)]]), ...(options.storage || [])]);
   const timers = [], cleared = [], calls = [], intervals = [], clearedIntervals = [], instructions = [], applications = [], captures = [];
   let now = 0, endPreviews = 0; const documentListeners = new Map(), drawn = [], previews = [];
   const document = {
@@ -60,7 +64,7 @@ function harness(saved, complete = async () => ({ content: '完成' }), apply = 
       FlowSketchAIEngine: { describe: snapshot => snapshot },
       FlowSketchAIStream: require('../assets/js/ai-stream.js'),
       FlowSketchAIMarkdown: require('../assets/js/ai-markdown.js'),
-      FlowSketchAIPrompts: { tool: () => ({}), tools: vision => [{function:{name:'edit_canvas'}},...(vision?[{function:{name:'view_canvas'}},{function:{name:'view_reference'}}]:[])], instructions: (...args) => {instructions.push(args);return 'instructions';} },
+      FlowSketchAIPrompts: { tool: () => ({}), tools: vision => [{function:{name:'edit_canvas'}},...(vision?[{function:{name:'view_canvas'}},{function:{name:'view_reference'}}]:[])], system: () => 'instructions', context: (snapshot, references, capabilities) => {instructions.push([snapshot, undefined, references, capabilities]);return 'canvas-context';} },
       FlowSketchAIPreview: {bind:(img,opts)=>{img.previewOptions=opts;},crop:(img,region)=>options.crop?options.crop(img,region):({url:'data:image/png;base64,crop',width:20,height:10,sourceWidth:img.naturalWidth,sourceHeight:img.naturalHeight,region:region||{x:0,y:0,w:img.naturalWidth,h:img.naturalHeight}})},
       FlowSketchAIClient: { endpoint() {}, relayEndpoint() {}, checkRelay: (...args) => options.checkRelay?.(...args)??Promise.resolve(true), checkDirect: (...args) => options.checkDirect ? options.checkDirect(...args) : Promise.resolve({ ok: true, status: 200 }), complete: options => { calls.push(options); return complete(options); } },
     },
@@ -72,7 +76,7 @@ function harness(saved, complete = async () => ({ content: '完成' }), apply = 
     documentEvent: type => documentListeners.get(type)?.(),
     send: (text = '画图') => { get('aiPrompt').value = text; return get('aiForm').emit('submit'); },
     input: value => { get('aiTimeout').value = value; get('aiTimeout').emit('input'); },
-    history: value => { get('aiHistory').value = value; get('aiHistory').emit('input'); },
+    contextSize: (tokens, percent) => { get('aiContextTokens').value = tokens; if (percent !== undefined) get('aiCompressPercent').value = percent; get('aiContextTokens').emit('input'); },
     addImage: async () => {
       get('aiImageInput').onchange({ target: { files: [{ type: 'image/png', size: 1, name: 'reference.png' }] } });
       await new Promise(resolve => setImmediate(resolve));
@@ -150,7 +154,8 @@ test('configured total deadline aborts the request and reports its seconds', asy
   const pending = h.send();
   assert.equal(h.timers[0].delay, 27000);
   assert.equal(h.get('aiTimeout').disabled, true);
-  assert.equal(h.get('aiHistory').disabled, true);
+  assert.equal(h.get('aiContextTokens').disabled, true);
+  assert.equal(h.get('aiCompressPercent').disabled, true);
   h.timers[0].callback();
   await pending;
   assert.equal(h.calls[0].signal.aborted, true);
@@ -168,7 +173,7 @@ test('all tool rounds share one deadline and the settings snapshot of this send'
   assert.equal(h.get('aiTimeout').disabled, true);
   // Programmatic changes can still dispatch input while a native input is disabled.
   h.input('90');
-  h.history('1');
+  h.contextSize('5000', '50');
   h.get('aiMode').value = 'json';
   h.get('aiMode').emit('input');
   release({ content: '', tool_calls: [{ id: 'edit-1', function: { name: 'edit_canvas', arguments: '{"operations":[]}' } }] });
@@ -177,105 +182,200 @@ test('all tool rounds share one deadline and the settings snapshot of this send'
   assert.equal(h.calls[0].config, h.calls[1].config);
   assert.equal(h.calls[1].config.timeoutSeconds, 42);
   assert.equal(h.calls[1].config.mode, 'tools');
-  assert.equal(h.calls[1].config.historyTurns, 24);
+  assert.equal(h.calls[1].config.contextTokens, 128000);
+  assert.equal(h.calls[1].config.compressPercent, 80);
   assert.equal(h.timers.length, 1);
   assert.equal(h.timers[0].delay, 42000);
   assert.deepEqual(h.cleared, [h.timers[0]]);
   assert.equal(h.get('aiTimeout').disabled, false);
-  assert.equal(h.get('aiHistory').disabled, false);
+  assert.equal(h.get('aiContextTokens').disabled, false);
 });
 
-test('history defaults and legacy migration use 24; only valid saved integers survive', () => {
-  assert.equal(harness().get('aiHistory').value, '24');
-  assert.equal(harness(configured).get('aiHistory').value, '24');
-  for (const historyTurns of [null, '', '24', 0, 101, 2.5]) {
-    assert.equal(harness({ ...configured, historyTurns }).get('aiHistory').value, '24');
+test('context size and compression percent default to 128000 and 80; only valid saved integers survive', () => {
+  for (const h of [harness(), harness(configured), harness({ ...configured, historyTurns: 5 })]) {
+    assert.equal(h.get('aiContextTokens').value, '128000');
+    assert.equal(h.get('aiCompressPercent').value, '80');
   }
-  for (const historyTurns of [1, 24, 100]) {
-    assert.equal(harness({ ...configured, historyTurns }).get('aiHistory').value, String(historyTurns));
-  }
+  for (const contextTokens of [null, '', '128000', 0, 1999, 10000001, 2.5]) assert.equal(harness({ ...configured, contextTokens }).get('aiContextTokens').value, '128000');
+  for (const compressPercent of [null, '80', 9, 96, 50.5]) assert.equal(harness({ ...configured, contextTokens: 64000, compressPercent }).get('aiCompressPercent').value, '80');
+  for (const contextTokens of [2000, 200000, 10000000]) assert.equal(harness({ ...configured, contextTokens }).get('aiContextTokens').value, String(contextTokens));
+  for (const compressPercent of [10, 90, 95]) assert.equal(harness({ ...configured, contextTokens: 64000, compressPercent }).get('aiCompressPercent').value, String(compressPercent));
 });
 
-test('history persists and clears; invalid input prevents save and send', async () => {
-  const h = harness(configured);
-  h.history('50');
+test('context settings persist without the retired turn limit; invalid input prevents save and send', async () => {
+  const h = harness({ ...configured, historyTurns: 24 });
+  h.contextSize('200000', '90');
   h.get('aiSave').onclick();
-  assert.equal(JSON.parse(h.stored.get(storageKey)).historyTurns, 50);
-  for (const value of ['', ' ', '0', '-1', '101', '2.1', 'NaN', 'Infinity']) {
+  const saved = JSON.parse(h.stored.get(storageKey));
+  assert.equal(saved.contextTokens, 200000);assert.equal(saved.compressPercent, 90);assert.equal('historyTurns' in saved, false);
+  for (const [tokens, percent, message] of [['', '90', /2000–10000000/], ['1999', '90', /2000–10000000/], ['10000001', '90', /2000–10000000/], ['5000.5', '90', /2000–10000000/], ['200000', '9', /10–95/], ['200000', '96', /10–95/], ['200000', '', /10–95/], ['200000', 'NaN', /10–95/]]) {
     h.get('aiSettings').open = true;
-    h.history(value);
+    h.contextSize(tokens, percent);
     h.get('aiSave').onclick();
     assert.equal(h.get('aiSettings').open, true);
-    assert.match(h.get('aiSettingsStatus').textContent, /1–100 之间的整数/);
+    assert.match(h.get('aiSettingsStatus').textContent, message);
     await h.send();
     assert.equal(h.calls.length, 0);
-    assert.equal(JSON.parse(h.stored.get(storageKey)).historyTurns, 50);
+    assert.equal(JSON.parse(h.stored.get(storageKey)).contextTokens, 200000);
   }
   h.get('aiForget').onclick();
-  assert.equal(h.get('aiHistory').value, '24');
+  assert.equal(h.get('aiContextTokens').value, '128000');
+  assert.equal(h.get('aiCompressPercent').value, '80');
   assert.equal(h.stored.has(storageKey), false);
 });
 
-const userTexts = call => Array.from(call.messages).filter(message => message.role === 'user').map(message => message.content);
+const noticeKey = 'flowsketch-ai-compression-notice-v1';
+test('returning users are told the turn limit became compression and guided to the new fields', () => {
+  const fresh = harness();
+  assert.equal(fresh.get('aiUpgradeNotice').hidden, true);assert.equal(fresh.stored.has(noticeKey), false);
+  assert.equal(harness({ ...configured, contextTokens: 64000 }).get('aiUpgradeNotice').hidden, true);
+  const h = harness({ ...configured, historyTurns: 24 });
+  assert.equal(h.get('aiUpgradeNotice').hidden, false);
+  assert.equal(h.get('aiBtn').classList.contains('ai-notice'), true);
+  assert.equal(h.get('aiContextGroup').classList.contains('ai-attention'), true);
+  assert.match(h.get('aiBtn').title, /上下文大小和压缩触发百分比/);
+  assert.equal(h.get('aiSettings').open, true);
+  assert.equal(h.stored.get(noticeKey), 'pending');
+  assert.match(h.get('aiUpgradeDismiss').textContent, /128k · 80%/);
+  h.get('aiUpgradeFill').onclick();
+  assert.equal(h.get('aiSettings').open, true);assert.match(h.get('aiSettingsStatus').textContent, /保存并收起/);
+  assert.equal(h.get('aiUpgradeNotice').hidden, false);
+  // Editing another field rewrites the settings, but the reminder survives a reload until acknowledged.
+  h.get('aiModel').value = 'other';h.get('aiModel').emit('input');
+  const reloaded = harness(undefined, undefined, undefined, undefined, { storage: [[storageKey, h.stored.get(storageKey)], [noticeKey, 'pending']] });
+  assert.equal(reloaded.get('aiUpgradeNotice').hidden, false);
+  h.contextSize('400000', '85');h.get('aiSave').onclick();
+  assert.equal(h.get('aiUpgradeNotice').hidden, true);assert.equal(h.get('aiBtn').classList.contains('ai-notice'), false);
+  assert.equal(h.stored.get(noticeKey), 'done');
+  assert.equal(harness(undefined, undefined, undefined, undefined, { storage: [[storageKey, JSON.stringify({ ...configured, historyTurns: 24 })], [noticeKey, 'done']] }).get('aiUpgradeNotice').hidden, true);
+});
 
-test('default sends 24 turns including current input; increasing restores retained history', async () => {
-  const h = harness(configured);
+test('keeping the current context values acknowledges the reminder; clearing settings removes it', () => {
+  const h = harness({ ...configured, historyTurns: 24 });
+  h.get('aiUpgradeDismiss').onclick();
+  assert.equal(h.get('aiUpgradeNotice').hidden, true);assert.equal(h.stored.get(noticeKey), 'done');
+  assert.equal(JSON.parse(h.stored.get(storageKey)).contextTokens, 128000);
+  assert.match(h.get('aiSettingsStatus').textContent, /128000 tokens.*80%/);
+  const invalid = harness({ ...configured, historyTurns: 24 });
+  invalid.contextSize('100');invalid.get('aiUpgradeDismiss').onclick();
+  assert.equal(invalid.get('aiUpgradeNotice').hidden, false);assert.match(invalid.get('aiSettingsStatus').textContent, /2000–10000000/);
+  const forget = harness({ ...configured, historyTurns: 24 });
+  forget.get('aiForget').onclick();
+  assert.equal(forget.get('aiUpgradeNotice').hidden, true);assert.equal(forget.stored.has(noticeKey), false);
+});
+
+const userTexts = call => Array.from(call.messages).filter(message => message.role === 'user').map(message => stripContext(message.content));
+
+test('history is append-only: system prompt and every earlier request stay a byte-identical prefix', async () => {
+  const sent = [];
+  const h = harness({ ...configured, mode: 'tools' }, async options => { sent.push(JSON.stringify(options.messages)); return sent.length === 2 ? { content: '', tool_calls: [{ id: 'edit-1', function: { name: 'edit_canvas', arguments: '{"operations":[]}' } }] } : { content: '完成' + sent.length }; });
   for (let n = 1; n <= 30; n++) await h.send(`turn-${n}`);
-  assert.deepEqual(userTexts(h.calls.at(-1)), Array.from({ length: 24 }, (_, i) => `turn-${i + 7}`));
-  h.history('1');
-  await h.send('turn-31');
-  assert.deepEqual(userTexts(h.calls.at(-1)), ['turn-31']);
-  h.history('50');
-  await h.send('turn-32');
-  assert.deepEqual(userTexts(h.calls.at(-1)), Array.from({ length: 32 }, (_, i) => `turn-${i + 1}`));
+  assert.deepEqual(userTexts(h.calls.at(-1)), Array.from({ length: 30 }, (_, i) => `turn-${i + 1}`));
+  for (let i = 1; i < sent.length; i++) assert.ok(sent[i].startsWith(sent[i - 1].slice(0, -1)), `request ${i} must extend request ${i - 1}`);
+  assert.ok(h.calls.every(call => call.messages[0].content === 'instructions'));
+  assert.equal(h.instructions.length, 30, 'canvas context is built once per user turn');
+  assert.match(h.calls[0].messages[1].content, /^canvas-context\n\n用户消息：\nturn-1$/);
 });
 
-test('memory slides at 100 turns even when the sending window is smaller', async () => {
-  const h = harness({ ...configured, historyTurns: 1 });
-  for (let n = 1; n <= 105; n++) await h.send(`turn-${n}`);
-  h.history('100');
-  await h.send('turn-106');
-  assert.deepEqual(userTexts(h.calls.at(-1)), Array.from({ length: 100 }, (_, i) => `turn-${i + 7}`));
+test('the prompt cache key is stable for a shared prefix: across conversations, per mode and image setting', async () => {
+  const h = harness(configured);
+  await h.send('a');await h.send('b');
+  assert.equal(h.calls[0].cacheKey, 'flowsketch-v1-json-text');assert.equal(h.calls[1].cacheKey, h.calls[0].cacheKey);
+  h.get('aiClear').onclick();await h.send('c');
+  assert.equal(h.calls[2].cacheKey, h.calls[0].cacheKey);
+  h.get('aiMode').value = 'tools';h.get('aiMode').emit('input');await h.send('d');
+  assert.equal(h.calls[3].cacheKey, 'flowsketch-v1-tools-text');
+});
+const compactions = h => h.calls.filter(call => call.toolChoice === 'none');
+test('reaching the threshold continues the cached conversation for a handoff summary, then replaces earlier turns', async () => {
+  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 50 }, async options => options.toolChoice === 'none' ? { content: '## 目标\n- 画三步流程' } : { content: '完成' });
+  const big = n => `turn-${n} ` + 'x'.repeat(16000);
+  await h.send(big(1));await h.send(big(2));
+  assert.equal(compactions(h).length, 0);
+  await h.send(big(3));
+  const [summary] = compactions(h);
+  assert.ok(summary, 'a handoff request is made');
+  const before = h.calls[1].messages;
+  assert.equal(JSON.stringify(summary.messages.slice(0, before.length)), JSON.stringify(before), 'the summary request reuses the cached prefix');
+  assert.match(summary.messages.at(-1).content, /交接摘要/);assert.equal(summary.messages.at(-1).role, 'user');
+  assert.deepEqual(summary.tools, h.calls[0].tools);
+  assert.equal(summary.cacheKey, h.calls[0].cacheKey);
+  const main = h.calls.at(-1);
+  assert.equal(main.messages[0].content, 'instructions');
+  assert.match(main.messages[1].content, /^（系统交接）[\s\S]*## 交接摘要\n## 目标\n- 画三步流程$/);
+  assert.deepEqual(userTexts(main).slice(1), [big(3)]);
+  assert.match(h.notices(), /已将较早的 2 轮对话压缩为交接摘要/);
+  assert.match(h.get('aiContextUsage').title, /已压缩 2 轮/);
+  // The bridge itself is the start of a new append-only prefix.
+  await h.send('turn-4');
+  assert.equal(JSON.stringify(h.calls.at(-1).messages.slice(0, main.messages.length + 1)), JSON.stringify([...main.messages, { content: '完成' }]));
 });
 
-test('tool rounds stay inside their user turn and are pruned together at a one-turn window', async () => {
-  let calls = 0;
-  const h = harness({ ...configured, mode: 'tools', historyTurns: 2 }, async () => ++calls === 1 ? {
-    content: '', tool_calls: [{ id: 'call-1', function: { name: 'edit_canvas', arguments: '{"operations":[]}' } }],
-  } : { content: '完成' });
+test('recent user requests are kept verbatim in the bridge within a bounded budget', async () => {
+  const h = harness({ ...configured, contextTokens: 40000, compressPercent: 50 }, async options => options.toolChoice === 'none' || options.messages.at(-1).content?.includes?.('请暂停当前任务') ? { content: '摘要' } : { content: '完成' });
+  await h.send('先画三个节点');await h.send('y'.repeat(80000));await h.send('改成蓝色');
+  const bridge = h.calls.at(-1).messages[1].content;
+  assert.match(bridge, /## 用户较早的消息\n1\. /);
+  assert.match(bridge, /1\. y{3990,4000}…（已截断）/, 'the newest request is truncated to the 4000-token budget');
+  assert.doesNotMatch(bridge, /y{4001}/);
+});
+
+test('reported usage drives the threshold, including cached-token accounting', async () => {
+  let n = 0;
+  const h = harness({ ...configured, contextTokens: 20000, compressPercent: 50 }, async options => options.messages.at(-1).content.includes?.('请暂停当前任务') ? { content: '摘要' } : { content: '完成', usage: { prompt_tokens: ++n === 1 ? 9990 : 1000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: n === 1 ? 0 : 800 } } });
   await h.send('first');
-  assert.deepEqual(userTexts(h.calls[1]), ['first']);
-  assert.equal(h.calls[1].messages.filter(message => message.role === 'tool').length, 1);
+  assert.match(h.get('aiContextUsage').textContent, /≈10k \/ 20k · 50% · 缓存 0%/);
   await h.send('second');
-  assert.deepEqual(userTexts(h.calls[2]), ['first', 'second']);
-  assert.equal(h.calls[2].messages.filter(message => message.role === 'tool').length, 1);
-  h.history('1');
-  await h.send('third');
-  assert.deepEqual(userTexts(h.calls[3]), ['third']);
-  assert.equal(h.calls[3].messages.filter(message => message.role === 'tool').length, 0);
+  assert.equal(h.calls.filter(call => call.messages.at(-1).content.includes?.('请暂停当前任务')).length, 1, 'the reported 9950 tokens plus the new turn crossed 50%');
+  assert.match(h.get('aiContextUsage').textContent, /缓存 80%/);
+  assert.match(h.get('aiContextUsage').title, /累计 2 次请求.*命中缓存/);
 });
 
-test('image capability guard only checks history actually sent, including the one-turn edge', async () => {
-  const h = harness({ ...configured, vision: true, historyTurns: 2 });
+test('a failed handoff omits the oldest turns for this request only and retries next time', async () => {
+  let failSummary = true;
+  const h = harness({ ...configured, contextTokens: 20000, compressPercent: 50 }, async options => {
+    if (options.messages.at(-1).content.includes?.('请暂停当前任务')) { if (failSummary) throw Error('上游超时'); return { content: '摘要' }; }
+    return { content: '完成' };
+  });
+  const big = n => `turn-${n} ` + 'x'.repeat(16000);
+  await h.send(big(1));await h.send(big(2));await h.send(big(3));
+  assert.match(h.notices(), /压缩失败：上游超时 本次请求暂不发送最早的 1 轮对话/);
+  assert.deepEqual(userTexts(h.calls.at(-1)), [big(2), big(3)]);
+  failSummary = false;await h.send('turn-4');
+  assert.match(h.calls.at(-1).messages[1].content, /^（系统交接）/);
+});
+
+test('pruning clears old tool arguments, results and canvas state first and skips the summary when enough', async () => {
+  let calls = 0;
+  const huge = 'z'.repeat(24000);
+  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 50, prune: true }, async () => ++calls === 1 ? {
+    content: '', tool_calls: [{ id: 'call-1', function: { name: 'edit_canvas', arguments: JSON.stringify({ operations: [], note: huge }) } }],
+  } : { content: '完成' }, () => ({ big: huge }));
+  await h.send('first');
+  assert.equal(h.calls[1].messages.filter(message => message.role === 'tool').length, 1);
+  await h.send('second');await h.send('third');
+  assert.equal(compactions(h).length, 0);
+  const last = h.calls.at(-1).messages;
+  assert.deepEqual(JSON.parse(last.find(message => message.role === 'tool').content), { omitted: '较早的工具结果已省略' });
+  assert.deepEqual(JSON.parse(last.find(message => message.tool_calls).tool_calls[0].function.arguments), { omitted: '较早的工具参数已省略' });
+  assert.match(last[1].content, /^\[较早的画布状态已省略，以最新消息附带的画布为准\]\n\n用户消息：\nfirst$/);
+  assert.deepEqual(userTexts(h.calls.at(-1)).slice(1), ['second', 'third']);
+  assert.match(h.notices(), /已清理较早 1 轮对话中的截图、画布数据与工具结果/);
+});
+
+test('turning image input off strips history images once and still sends the text conversation', async () => {
+  const h = harness({ ...configured, vision: true });
   await h.addImage();
   await h.send('with image');
   assert.equal(h.calls[0].messages.at(-1).content[1].type, 'image_url');
   h.get('aiVision').checked = false;
   h.get('aiVision').emit('input');
-  await h.send('blocked');
-  assert.equal(h.calls.length, 1);
-  assert.match(h.notices(), /当前模型未启用图片输入/);
-  h.history('1');
-  await h.send('without history');
+  await h.send('text only');
   assert.equal(h.calls.length, 2);
-  assert.deepEqual(userTexts(h.calls[1]), ['without history']);
-  h.history('2');
-  await h.send('old image outside window');
-  assert.equal(h.calls.length, 3);
-  assert.deepEqual(userTexts(h.calls[2]), ['without history', 'old image outside window']);
-  h.history('4');
-  await h.send('image back in window');
-  assert.equal(h.calls.length, 3);
+  assert.equal(h.calls[1].messages.some(message => Array.isArray(message.content)), false);
+  assert.match(h.calls[1].messages[1].content, /原有图片已省略：当前未启用图片输入/);
+  assert.match(h.notices(), /已从对话历史中省略此前的图片/);
+  assert.deepEqual(userTexts(h.calls[1]).at(-1), 'text only');
 });
 
 test('manual stop cancels the configured deadline without a timeout message', async () => {
@@ -378,8 +478,8 @@ test('busy panel intercepts drag and reports that image attachment must wait', a
   h.get('aiStop').onclick();await pending;
 });
 
-test('reference metadata and safe assets follow included history and editor apply options', async () => {
-  const h=harness({...configured,vision:true},async()=>({content:'```flowsketch\n{"operations":[]}\n```'}));
+test('reference metadata and safe assets follow the conversation, survive compaction and clear with it', async () => {
+  const h=harness({...configured,vision:true,contextTokens:20000,compressPercent:50},async options=>options.messages.at(-1).content.includes?.('请暂停当前任务')?{content:'摘要'}:{content:'```flowsketch\n{"operations":[]}\n```'});
   await h.addImage();await h.send('reference');
   const metadata=h.instructions[0][2];
   assert.equal(metadata.length,1);
@@ -387,42 +487,41 @@ test('reference metadata and safe assets follow included history and editor appl
   assert.equal(metadata[0].width,100);assert.equal(metadata[0].height,100);
   assert.equal(metadata[0].name,'reference.png');
   assert.equal(Object.hasOwn(metadata[0],'src'),false);
-  assert.match(h.calls[0].messages.at(-1).content[0].text,new RegExp(metadata[0].assetId));
+  assert.match(h.calls[0].messages[1].content[0].text,new RegExp(metadata[0].assetId));
   assert.equal(h.applications[0][2].assetMap[metadata[0].assetId].src,'data:image/jpeg;base64,test');
-  await h.send('use prior image');
+  await h.send('use prior image '+'y'.repeat(24000));
   assert.equal(h.instructions[1][2][0].assetId,metadata[0].assetId);
-  h.history('1');await h.send('outside window');
-  assert.equal(h.instructions[2][2].length,0);
-  assert.equal(Object.keys(h.applications[2][2].assetMap).length,0);
-  h.history('100');await h.send('restore history');
-  assert.equal(h.instructions[3][2][0].assetId,metadata[0].assetId);
+  await h.send('y'.repeat(16000));
+  assert.ok(h.calls.some(call=>call.messages.at(-1).content.includes?.('请暂停当前任务')));
+  assert.equal(h.instructions[2][2][0].assetId,metadata[0].assetId,'a compacted reference stays trusted');
+  assert.equal(h.applications.at(-1)[2].assetMap[metadata[0].assetId].src,'data:image/jpeg;base64,test');
   h.get('aiClear').onclick();await h.send('cleared');
-  assert.equal(h.instructions[4][2].length,0);
+  assert.equal(h.instructions.at(-1)[2].length,0);
 });
 
-
-test('asset dimensions describe the prepared JPEG and pruned turns release reference access', async () => {
-  const h=harness({...configured,vision:true,historyTurns:1},async()=>({content:'完成'}),()=>({}),[3200,2400]);
-  await h.addImage();await h.send('reference');
+test('asset dimensions describe the prepared JPEG; pruning drops old pixels but keeps the trusted ID', async () => {
+  const h=harness({...configured,vision:true,contextTokens:20000,compressPercent:95,prune:true},async()=>({content:'完成'}),()=>({}),[3200,2400]);
+  await h.addImage();await h.addImage();await h.send('reference');
   assert.equal(h.instructions[0][2][0].width,1600);
   assert.equal(h.instructions[0][2][0].height,1200);
-  for(let n=0;n<100;n++)await h.send(`later ${n}`);
-  h.history('100');await h.send('old reference pruned');
-  assert.equal(h.instructions.at(-1)[2].length,0);
-  assert.equal(h.calls.at(-1).messages.some(message=>Array.isArray(message.content)),false);
+  await h.send('z'.repeat(40000));await h.send('z'.repeat(24000));
+  assert.equal(compactions(h).length+h.calls.filter(call=>call.messages.at(-1).content.includes?.('请暂停当前任务')).length,0);
+  const last=h.calls.at(-1).messages;
+  assert.equal(transmittedImages(last).length,0);
+  assert.match(last[1].content,/^\[较早的画布状态已省略[\s\S]*ref_1[\s\S]*ref_2[\s\S]*\[较早的图片已省略以节省上下文\]$/);
+  assert.deepEqual(Array.from(h.instructions.at(-1)[2],item=>item.assetId),['ref_1','ref_2']);
 });
 
 const fakeScreenshot = n => ({url:'data:image/png;base64,'+Buffer.from('shot-'+n).toString('base64'),width:800,height:500,canvasWidth:1600,canvasHeight:1000});
 const editReply = id => ({content:'好的，我准备调整布局。',tool_calls:[{id,function:{name:'edit_canvas',arguments:'{"operations":[]}'}}]});
 const viewReply = (id,args='{}') => ({content:'查看当前画布。',tool_calls:[{id,function:{name:'view_canvas',arguments:args}}]});
-const transmittedImages = messages => messages.flatMap(m=>Array.isArray(m.content)?m.content.filter(p=>p.type==='image_url').map(p=>p.image_url.url):[]);
 
 test('vision tools see initial, edit and explicit view screenshots with JSON-only tool results',async()=>{
   let captures=0;const sent=[],replies=[editReply('edit1'),viewReply('view1'),editReply('edit2'),{content:'检查完成'}];
   const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return replies.shift();},()=>({elements:[]}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
   await h.send();
   assert.equal(captures,4);assert.equal(h.applications.length,2);assert.equal(h.calls.length,4);
-  assert.deepEqual(sent.map(transmittedImages),[1,2,3,4].map(n=>[fakeScreenshot(n).url]));
+  assert.deepEqual(sent.map(transmittedImages),[1,2,3,4].map(n=>Array.from({length:n},(_,i)=>fakeScreenshot(i+1).url)),'screenshots accumulate so earlier requests stay a cached prefix');
   const view=JSON.parse(sent[2].find(m=>m.role==='tool'&&m.tool_call_id==='view1').content);
   assert.equal(view.ok,true);assert.equal(view.screenshotAttached,true);assert.equal(view.canvasWidth,1600);assert.equal(view.width,800);
   assert.equal(Object.hasOwn(view,'url'),false);assert.equal(Object.hasOwn(view,'image'),false);
@@ -435,15 +534,17 @@ test('vision JSON edits automatically return screenshots for iterative correctio
   let captures=0;const sent=[],replies=[{content:'好的，我准备画图。\n```flowsketch\n{"operations":[]}\n```'},{content:'调整间距。\n```flowsketch\n{"operations":[]}\n```'},{content:'检查完成'}];
   const h=harness({...configured,vision:true},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return replies.shift();},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
   await h.send();assert.equal(h.calls.length,3);assert.equal(h.applications.length,2);assert.equal(captures,3);
-  assert.deepEqual(sent.map(transmittedImages),[1,2,3].map(n=>[fakeScreenshot(n).url]));
+  assert.deepEqual(sent.map(transmittedImages),[1,2,3].map(n=>Array.from({length:n},(_,i)=>fakeScreenshot(i+1).url)));
+  assert.match(stripContext(sent[1].at(-2).content),/^本批修改已应用。本批变更如下（未列出的元素保持不变）：/,'JSON mode appends the batch changes for the review round');
   assert.equal(h.timers.length,1);assert.equal(h.get('aiStatus').textContent,'已应用 2 批修改');
 });
 
-test('screenshots are never reference assets and only the latest survives history; disabling vision removes them',async()=>{
+test('screenshots are never reference assets and stay in the append-only history; disabling vision removes them',async()=>{
   let captures=0;const sent=[];
   const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return{content:'已查看'};},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
   await h.send('first');await h.send('second');
-  assert.deepEqual(transmittedImages(sent[1]),[fakeScreenshot(2).url]);
+  assert.deepEqual(transmittedImages(sent[1]),[fakeScreenshot(1).url,fakeScreenshot(2).url]);
+  assert.match(sent[1].find(m=>Array.isArray(m.content)).content[0].text,/较早的截图可能已过期，以最新一张为准/);
   assert.equal(h.instructions[1][2].length,0);
   h.get('aiVision').checked=false;h.get('aiVision').emit('input');await h.send('text only');
   assert.equal(captures,2);assert.deepEqual(transmittedImages(sent[2]),[]);
@@ -454,7 +555,7 @@ test('reference images stay available while stale canvas screenshots are pruned'
   let captures=0;const sent=[];
   const h=harness({...configured,vision:true},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return{content:'检查完成'};},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
   await h.addImage();await h.send('reference');await h.send('continue');
-  assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test',fakeScreenshot(2).url]);
+  assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test',fakeScreenshot(1).url,fakeScreenshot(2).url]);
   assert.equal(h.instructions[1][2].length,1);
   assert.match(h.instructions[1][2][0].assetId,/^ref_/);
 });
@@ -500,15 +601,15 @@ test('stale capture is discarded before screenshot display or API transmission',
 });
 
 
-test('successful tools edits drop stale screenshots when capture fails or exhausts the budget',async()=>{
+test('successful tools edits flag earlier screenshots as stale when capture fails or exhausts the budget',async()=>{
   for(const exhaust of [false,true]){
     let captures=0;const sent=[],replies=exhaust?[viewReply('v1'),viewReply('v2'),viewReply('v3'),editReply('edit'),{content:'结束'}]:[editReply('edit'),{content:'结束'}];
     const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return replies.shift();},()=>({}),[100,100],{capture:async()=>{if(!exhaust&&++captures===2)throw Error('failed');return fakeScreenshot(exhaust?++captures:captures);}});
-    await h.send();assert.equal(h.applications.length,1);assert.deepEqual(transmittedImages(sent.at(-1)),[]);assert.equal(captures,exhaust?4:2);
+    await h.send();assert.equal(h.applications.length,1);assert.equal(captures,exhaust?4:2);
+    assert.match(sent.at(-1).at(-1).content,/^本次画布截图未发送：.*对话中较早的截图不反映本批修改。$/);
     assert.match(h.notices(),exhaust?/4 次截图尝试上限/:/截图生成失败/);
   }
 });
-
 
 test('selected element references survive deselection, deduplicate and send IDs with the user request',async()=>{
   let snapshot={elements:[{id:'a',text:'节点 A'},{id:'b',text:'节点 B'}],selection:['a','b','a','missing']};
@@ -554,18 +655,18 @@ test('explicit targets request regional snapshots before and after editing while
   const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return replies.shift();},()=>({}),[100,100],{snapshot:()=>({elements:[{id:'a'}],selection:['a']}),capture:async (_expected,options)=>({...fakeScreenshot(1),region:options.elementIds.length?{x:100,y:100,w:200,h:150}:{x:0,y:0,w:1600,h:1000}})});
   h.get('aiSendSelection').onclick();await h.send('调整指定元素');assert.deepEqual(h.captures.map(c=>Array.from(c[1].elementIds)),[['a'],['a'],[]]);
   const metadata=JSON.parse(sent[2].find(m=>m.role==='tool'&&m.tool_call_id==='full').content);assert.equal(metadata.crop.w,1600);
-  assert.ok(sent.every(turn=>transmittedImages(turn).length===1));assert.match(h.notices(),/画布局部图/);
+  assert.deepEqual(sent.map(turn=>transmittedImages(turn).length),[1,2,3]);assert.match(h.notices(),/画布局部图/);
 });
-test('model requested reference crops replace full-image pixels and report original coordinate metadata',async()=>{
+test('model requested reference crops are appended after the original and report original coordinate metadata',async()=>{
   const region={x:20,y:10,w:30,h:20},sent=[];let n=0;
   const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return n++?{content:'完成'}:{content:'查看参考局部',tool_calls:[{id:'crop',function:{name:'view_reference',arguments:JSON.stringify({assetId:'ref_1',region})}}]};},()=>({}),[100,80],{snapshot:()=>({elements:[]})});
-  await h.addImage();await h.send('查看图中局部');assert.equal(h.captures.length,0);assert.equal(transmittedImages(sent[0]).length,1);assert.deepEqual(transmittedImages(sent[1]),['data:image/png;base64,crop']);
+  await h.addImage();await h.send('查看图中局部');assert.equal(h.captures.length,0);assert.equal(transmittedImages(sent[0]).length,1);assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test','data:image/png;base64,crop']);
   const metadata=JSON.parse(sent[1].find(m=>m.role==='tool').content);assert.equal(metadata.reference.sourceWidth,100);assert.deepEqual(metadata.reference.region,region);assert.equal(metadata.reference.assetId,'ref_1');assert.equal(JSON.stringify(metadata).includes('base64'),false);
 });
-test('focused follow-up omits historical reference pixels but retains trusted IDs for on-demand viewing',async()=>{
+test('focused follow-up keeps historical reference pixels in the cached prefix and retains trusted IDs',async()=>{
   let snapshot={elements:[]},sent=[];
   const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return{content:'完成'};},()=>({}),[100,80],{snapshot:()=>snapshot,capture:async()=>fakeScreenshot(1)});
-  await h.addImage();await h.send('原参考图');snapshot={elements:[{id:'a'}],selection:['a']};h.get('aiSendSelection').onclick();await h.send('只调整元素');assert.deepEqual(transmittedImages(sent[1]),[fakeScreenshot(1).url]);assert.equal(h.instructions.at(-1)[2][0].assetId,'ref_1');
+  await h.addImage();await h.send('原参考图');snapshot={elements:[{id:'a'}],selection:['a']};h.get('aiSendSelection').onclick();await h.send('只调整元素');assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test',fakeScreenshot(1).url]);assert.equal(h.instructions.at(-1)[2][0].assetId,'ref_1');
 });
 test('manual crop replaces the pending original and passes only cropped pixels and dimensions',async()=>{
   const sent=[],h=harness({...configured,vision:true},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return{content:'完成'};},()=>({}),[100,80],{snapshot:()=>({elements:[]})});
@@ -577,7 +678,7 @@ test('manual crop replaces the pending original and passes only cropped pixels a
 
 test('two reference crops in the same assistant batch both reach the next API request',async()=>{
   let step=0;const sent=[],h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return step++?{content:'完成'}:{content:'查看两处',tool_calls:[10,40].map((x,i)=>({id:'crop'+i,function:{name:'view_reference',arguments:JSON.stringify({assetId:'ref_1',region:{x,y:0,w:20,h:20}})}}))};},()=>({}),[100,80],{snapshot:()=>({elements:[]}),crop:(img,region)=>({url:'data:image/png;base64,local'+region.x,width:20,height:20,sourceWidth:100,sourceHeight:80,region})});
-  await h.addImage();await h.send('比较两个区域');assert.deepEqual(transmittedImages(sent[1]),['data:image/png;base64,local10','data:image/png;base64,local40']);
+  await h.addImage();await h.send('比较两个区域');assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test','data:image/png;base64,local10','data:image/png;base64,local40']);
 });
 
 test('relay connection preferences persist while the startup token remains session-only', async () => {
@@ -650,7 +751,7 @@ test('a failed request that applied nothing is not repeated in the next request 
   });
   await h.send('第一次请求');
   await h.send('第一次请求');
-  const texts = h.calls[1].messages.filter(m => m.role === 'user').map(m => typeof m.content === 'string' ? m.content : m.content[0].text);
+  const texts = h.calls[1].messages.filter(m => m.role === 'user').map(m => stripContext(typeof m.content === 'string' ? m.content : m.content[0].text));
   assert.equal(texts.filter(t => t.startsWith('第一次请求')).length, 1);
   await h.send('第二个问题');
   const history = h.calls[2].messages.slice(1);
@@ -726,7 +827,7 @@ test('an explicit image rejection while chatting turns vision off, strips histor
   const resumed = h.calls[2];
   assert.equal(resumed.config.vision, false);
   assert.equal(resumed.messages.some(item => Array.isArray(item.content)), false);
-  assert.equal(resumed.messages.at(-1).content, '改成蓝色');
+  assert.equal(stripContext(resumed.messages.at(-1).content), '改成蓝色');
   assert.match(JSON.stringify(resumed.messages), /原有图片已省略/);
   assert.equal(h.get('aiPrompt').value, 'draft');
 });
@@ -862,4 +963,31 @@ test('assistant replies render Markdown blocks while user text and plain replies
   const plain = harness(configured, async () => ({ content: '完成，没有格式。' }));
   await plain.send('画图');
   assert.equal(body(plain.get('aiMessages').children.at(-1)).children.length, 0);
+});
+
+test('no handoff request is spent when the fixed prompt and current message dominate the context', async () => {
+  const h = harness({ ...configured, contextTokens: 20000, compressPercent: 50 }, async () => ({ content: '完成' }));
+  await h.send('short');await h.send('x'.repeat(40000));
+  assert.equal(h.calls.filter(call => call.messages.at(-1).content.includes?.('请暂停当前任务')).length, 0);
+  assert.equal(h.calls.length, 2);
+  assert.match(h.notices(), /较早的对话已无法继续压缩/);
+});
+
+test('cleanup is off by default: the same history goes straight to the handoff summary', async () => {
+  assert.equal(harness().get('aiPrune').checked, false, 'cleanup is off by default');
+  assert.equal(harness(configured).get('aiPrune').checked, false);
+  assert.equal(harness({ ...configured, prune: true }).get('aiPrune').checked, true);
+  assert.equal(harness({ ...configured, prune: 'yes' }).get('aiPrune').checked, false);
+  let calls = 0;
+  const huge = 'z'.repeat(24000);
+  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 50, prune: false }, async options => options.toolChoice === 'none' ? { content: '摘要' } : ++calls === 1 ? {
+    content: '', tool_calls: [{ id: 'call-1', function: { name: 'edit_canvas', arguments: JSON.stringify({ operations: [], note: huge }) } }],
+  } : { content: '完成' }, () => ({ big: huge }));
+  await h.send('first');await h.send('second');await h.send('third');
+  assert.equal(compactions(h).length, 1);
+  assert.doesNotMatch(h.notices(), /已清理较早/);
+  assert.match(h.calls.at(-1).messages[1].content, /^（系统交接）/);
+  assert.match(h.get('aiContextUsage').title, /^(?!.*先清理).*把较早的对话压缩为摘要/);
+  h.get('aiPrune').checked = true;h.get('aiPrune').emit('input');
+  assert.equal(JSON.parse(h.stored.get(storageKey)).prune, true);
 });

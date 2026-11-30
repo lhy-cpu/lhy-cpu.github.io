@@ -13,6 +13,9 @@
   // Classification only: upstream error text is never shown because it may echo request data.
   const imageRejected = (text) => IMAGE_REJECTED.test(String(text || '').slice(0, 65536));
   const hasImages = (messages) => messages.some((item) => Array.isArray(item && item.content) && item.content.some((part) => part && part.type === 'image_url'));
+  // Optional usage/cache parameters. An endpoint that rejects them is retried once without them and remembered for this page.
+  const OPTIONAL_REJECTED = /stream_options|include_usage|prompt_cache_key|unrecognized|unknown (?:field|param|argument|key|name)|extra (?:fields|inputs|parameters)|additional propert|not (?:permitted|allowed)/i;
+  const plainEndpoints = new Set();
   function imageError() {
     const error = fail('所选模型不支持图片输入：接口明确拒绝了图片内容。');
     error.code = 'IMAGE_UNSUPPORTED';
@@ -130,13 +133,15 @@
     });
   }
 
-  function result(content, calls, reason) {
+  function result(content, calls, reason, usage) {
     finish(reason);
     if (content !== null && typeof content !== 'string') throw fail('API 消息内容格式无效。');
     const normalized = validateCalls(calls);
     if (reason === 'tool_calls' && (!normalized || !normalized.length)) throw fail('API 工具调用缺失，未执行任何操作。');
     const message = { role: 'assistant', content };
     if (normalized && normalized.length) message.tool_calls = normalized;
+    // Token usage is metadata for context estimates; non-enumerable so it is never sent back as history.
+    if (usage && typeof usage === 'object' && !Array.isArray(usage)) Object.defineProperty(message, 'usage', { value: usage });
     return message;
   }
 
@@ -197,7 +202,7 @@
     if (data && data.error) throw images && imageRejected(JSON.stringify(data.error)) ? imageError() : fail('API 返回错误，未执行任何操作。请检查服务配置。');
     const choice = data && Array.isArray(data.choices) && data.choices[0];
     if (!choice || !choice.message || choice.message.role !== 'assistant') throw fail('API 响应缺少有效的助手消息。');
-    return result(choice.message.content == null ? null : choice.message.content, choice.message.tool_calls, choice.finish_reason);
+    return result(choice.message.content == null ? null : choice.message.content, choice.message.tool_calls, choice.finish_reason, data.usage);
   }
 
   async function readSSE(response, onDelta, images, onProgress) {
@@ -209,6 +214,7 @@
     let finishReason = null;
     let argumentBytes = 0;
     let reasoning = '';
+    let usage = null;
     const calls = new Map();
     function dispatch() {
       if (!dataLines.length) return;
@@ -220,6 +226,7 @@
       try { chunk = JSON.parse(data); } catch (_) { throw fail('API 流包含无效的 JSON，未执行任何操作。'); }
       if (chunk && chunk.error) throw images && imageRejected(JSON.stringify(chunk.error)) ? imageError() : fail('API 流返回错误，未执行任何操作。请检查服务配置。');
       if (!chunk || !Array.isArray(chunk.choices)) throw fail('API 流响应格式无效。');
+      if (chunk.usage) usage = chunk.usage;
       if (!chunk.choices.length) {
         if (!chunk.usage) throw fail('API 流缺少消息数据。');
         return;
@@ -299,10 +306,10 @@
     if (!done || finishReason === null) throw fail('API 流意外中断或缺少结束标记，未执行任何操作。');
     const indices = [...calls.keys()].sort((a, b) => a - b);
     if (indices.some((index, position) => index !== position)) throw fail('API 流工具调用序号不完整，未执行任何操作。');
-    return result(hasContent ? text : null, indices.map((index) => calls.get(index)), finishReason);
+    return result(hasContent ? text : null, indices.map((index) => calls.get(index)), finishReason, usage);
   }
 
-  async function complete({ config, messages, tools, signal, onDelta, onProgress }) {
+  async function complete({ config, messages, tools, toolChoice, cacheKey, signal, onDelta, onProgress }) {
     if (!config || typeof config.model !== 'string' || !config.model.trim() || !Array.isArray(messages)) throw fail('请配置模型并提供有效的消息列表。');
     const target = endpoint(config.apiUrl);
     const local = config.connection === 'local';
@@ -311,19 +318,30 @@
     if (config.key) headers.Authorization = 'Bearer ' + config.key;
     if (local) Object.assign(headers, relayHeaders(config), { 'X-FlowSketch-Target': target });
     const body = { model: config.model, messages, stream: !!config.stream };
-    if (config.mode === 'tools') { body.tools = tools || []; body.tool_choice = 'auto'; }
+    if (config.mode === 'tools') { body.tools = tools || []; body.tool_choice = toolChoice === 'none' ? 'none' : 'auto'; }
+    const extras = {};
+    if (config.stream) extras.stream_options = { include_usage: true };
+    if (typeof cacheKey === 'string' && cacheKey) extras.prompt_cache_key = cacheKey.slice(0, 64);
+    const extrasKey = target + '\n' + config.model;
+    let useExtras = Object.keys(extras).length > 0 && !plainEndpoints.has(extrasKey);
     let responseReceived = false;
     const images = hasImages(messages);
     try {
-      const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal,
-        credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', ...(local ? { targetAddressSpace: 'loopback' } : {}) });
-      responseReceived = true;
-      if (local && !response.ok && response.headers.get('X-FlowSketch-Relay-Error')) {
-        throw fail('本地转发未完成请求（HTTP ' + response.status + '）。请检查脚本、网页来源、连接口令及上游网络；API URL 仍需填写供应商的真实地址。');
-      }
-      if (!response.ok) {
+      let response;
+      for (;;) {
+        responseReceived = false;
+        response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(useExtras ? { ...body, ...extras } : body), signal,
+          credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', ...(local ? { targetAddressSpace: 'loopback' } : {}) });
+        responseReceived = true;
+        if (local && !response.ok && response.headers.get('X-FlowSketch-Relay-Error')) {
+          throw fail('本地转发未完成请求（HTTP ' + response.status + '）。请检查脚本、网页来源、连接口令及上游网络；API URL 仍需填写供应商的真实地址。');
+        }
+        if (response.ok) break;
         const status = response.status;
-        if (images && (status === 500 || (status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status))) && imageRejected(await readErrorText(response))) throw imageError();
+        const readable = status === 500 || (status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status));
+        const text = readable && (useExtras || images) ? await readErrorText(response) : '';
+        if (useExtras && (status === 400 || status === 422) && OPTIONAL_REJECTED.test(text)) { plainEndpoints.add(extrasKey); useExtras = false; continue; }
+        if (images && readable && imageRejected(text)) throw imageError();
         throw httpError(status);
       }
       return await (config.stream ? readSSE(response, onDelta, images, onProgress) : readJSON(response, images));

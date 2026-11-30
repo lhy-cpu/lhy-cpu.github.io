@@ -159,3 +159,25 @@ test('connector line widths have no fixed upper limit but remain finite nonnegat
   const schema=globalThis.FlowSketchAIEngine.contract().fields.strokeWidth;
   assert.equal(schema.minimum,0);assert.equal(Object.hasOwn(schema,'maximum'),false);
 });
+
+test('edit results report only the batch changes in describe() shape, not the whole canvas',()=>{
+  const {changes}=globalThis.FlowSketchAIEngine;
+  const base=apply(fresh(),[add('a',undefined,{text:'A'}),add('b',undefined,{text:'B'}),add('c',undefined,{text:'C'})]);
+  const before=describe(base);
+  const after=describe(apply(base,[{op:'update',id:'a',changes:{text:'A2'}},{op:'delete',id:'b'},add('d'),{op:'group',id:'g',changes:{name:'组',memberIds:['a','c']}}]));
+  const result=changes(before,after);
+  assert.equal(result.ok,true);assert.equal(result.elementCount,3);assert.equal(result.groupCount,1);
+  assert.deepEqual(result.elements.added.map(e=>e.id),['d']);assert.equal(result.elements.added[0].shapeKind,'rect','added elements are normalized');
+  assert.deepEqual(result.elements.updated.map(e=>e.id),['a','c'],'group membership counts as an update');assert.equal(result.elements.updated[0].text,'A2');
+  assert.deepEqual(result.elements.removed,['b']);
+  assert.deepEqual(result.groups.added.map(g=>g.id),['g']);
+  const single=changes(before,describe(apply(base,[{op:'update',id:'b',changes:{x:10}}])));
+  assert.deepEqual(single.elements,{updated:[{...before.elements[1],x:10}]},'untouched elements are not repeated');
+  assert.equal('canvas' in result||'name' in result||'layerOrder' in result,false);
+  const renamed=changes(before,describe(apply(base,[{op:'rename',name:'新名'},{op:'canvas',changes:{width:1600}}])));
+  assert.deepEqual(Object.keys(renamed).sort(),['canvas','elementCount','groupCount','name','ok']);assert.equal(renamed.canvas.width,1600);
+  assert.deepEqual(changes(before,before),{ok:true,elementCount:3,groupCount:0});
+  const reordered={...before,elements:[before.elements[2],before.elements[0],before.elements[1]]};
+  assert.deepEqual(changes(before,reordered).layerOrder,['c','a','b']);
+  assert.ok(JSON.stringify(changes(before,describe(apply(base,[{op:'update',id:'a',changes:{x:10}}])))).length<JSON.stringify(before).length);
+});

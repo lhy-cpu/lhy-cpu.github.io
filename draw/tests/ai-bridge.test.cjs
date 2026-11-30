@@ -64,6 +64,7 @@ function harness(overrides = {}) {
           return { ...structuredClone(project), name: 'Edited' };
         },
         describe: project => { calls.push('engine.describe'); return project.name; },
+        changes: (before, after) => { calls.push('engine.changes'); assert.notEqual(before, after); return after; },
       },
     },
     ...overrides,
@@ -144,7 +145,7 @@ for (const operation of ['loadProjectFile', 'createNewProjectFile', 'importProje
 test('valid apply normalizes, renders, clears selection and commits exactly once', () => {
   const { context, editor, calls, initialProject } = harness();
   assert.equal(editor.apply(edits, editor.fingerprint()), 'Edited');
-  assert.deepEqual(calls, ['engine.apply', 'normalize', 'normalizeExtra', 'syncUI', 'render', 'commit', 'engine.describe']);
+  assert.deepEqual(calls, ['engine.describe', 'engine.apply', 'normalize', 'normalizeExtra', 'syncUI', 'render', 'commit', 'engine.describe', 'engine.changes']);
   assert.notEqual(context.project, initialProject);
   assert.equal(initialProject.name, 'Diagram');
   assert.equal(context.project.name, 'Edited');
@@ -164,7 +165,7 @@ test('render failure restores the original project and selection without committ
   assert.throws(() => editor.apply(edits, editor.fingerprint()), error => error === failure);
   assert.equal(context.project, initialProject);
   assert.deepEqual(Array.from(context.selection), ['one']);
-  assert.deepEqual(calls, ['engine.apply', 'normalize', 'normalizeExtra', 'syncUI', 'render', 'syncUI', 'render']);
+  assert.deepEqual(calls, ['engine.describe', 'engine.apply', 'normalize', 'normalizeExtra', 'syncUI', 'render', 'syncUI', 'render']);
 });
 
 test('reference images reach the engine only through the supplied local asset map', () => {
