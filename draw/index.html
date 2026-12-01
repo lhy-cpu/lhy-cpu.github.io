@@ -113,7 +113,7 @@
           <p id="aiProtocolHint" class="ai-privacy">多数兼容接口只提供 Chat Completions。OpenAI GPT-6.2 Astra、Sol 和 GPT-6.1 Terra 只能通过 Responses API 调用工具；使用 Responses 时对话不保存在服务商处（store:false），思考内容以加密形式随后续请求回传。两种协议使用同一个 API URL，路径会自动切换为 /chat/completions 或 /responses。</p>
           <label for="aiMode">修改方式</label><select class="field" id="aiMode"><option value="tools" selected>工具调用 · 模型需支持 tools</option><option value="json">通用模式 · 结构化指令</option></select>
           <div class="ai-options"><label class="check"><input id="aiVision" type="checkbox" checked aria-describedby="aiVisionHint"> 模型支持图片输入</label><label class="check"><input id="aiStream" type="checkbox" checked> 流式回复</label></div>
-          <p id="aiVisionHint" class="ai-privacy">启用后会发送当前画布截图，并在修改后让 AI 检查、修正。空白画布省略初始截图；指定元素时优先发送目标周边局部。每条消息最多尝试查看图片 4 次；工具模式可主动查看画布或参考图的指定区域。</p>
+          <p id="aiVisionHint" class="ai-privacy">启用后，新会话的第一条消息和对话压缩后的第一条消息会附上当前画布截图，其余消息沿用已发送的截图和最新画布结构数据，以充分利用提示缓存；修改后仍会自动截图让 AI 检查、修正。空白画布省略初始截图；指定元素时每次都会发送目标周边局部。截图不设固定次数，每张约占 1500 tokens 上下文，本条消息接近压缩阈值时不再发送新截图；工具模式可主动查看画布或参考图的指定区域。</p>
           <p class="ai-privacy">设置仅保存在此浏览器，不发送给网页服务器。本地连接口令仅留在本页内存。对话、画布结构、参考图片和启用后的截图会发送到所填 API；本地转发模式先经过本机脚本，API Key 也交给该脚本转发。直连时接口需允许 CORS。</p>
           <div class="ai-settings-actions"><button class="btn" id="aiForget">清除配置</button><button class="btn primary" id="aiSave">保存并收起</button></div>
           <p id="aiSettingsStatus" class="ai-settings-status" role="status"></p>
@@ -130,7 +130,7 @@
         <div id="aiAttachments" class="ai-attachments"></div>
         <textarea id="aiPrompt" placeholder="描述你的想法，AI 会直接修改画布…" rows="3" aria-label="发送给 AI 的消息" maxlength="20000"></textarea>
         <div class="ai-composer-actions"><button type="button" class="btn icon" id="aiAttach" title="请先启用模型支持图片输入" aria-label="添加图片" disabled>＋</button><span id="aiInputHint">Enter 发送 · Shift+Enter 换行</span><button type="button" class="btn" id="aiStop" hidden>停止</button><button class="btn primary" id="aiSend" type="submit" aria-label="发送消息">发送 ↑</button></div>
-        <p class="ai-footnote">AI 的每批修改均可用顶部「撤销」恢复 · <span id="appVersion" title="前端资源版本">20261130.12</span></p>
+        <p class="ai-footnote">AI 的每批修改均可用顶部「撤销」恢复 · <span id="appVersion" title="前端资源版本">20261130.16</span></p>
       </form>
       <input id="aiImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
     </aside>
@@ -665,12 +665,12 @@
 })();
 </script>
 <script src="assets/js/canvas-capture.js?v=20261029.3"></script>
-<script src="assets/js/ai-prompts.js?v=20261130.2"></script>
+<script src="assets/js/ai-prompts.js?v=20261130.16"></script>
 <script src="assets/js/ai-preview.js?v=20261029.3"></script>
 <script src="assets/js/ai-relay-help.js?v=20261128.1"></script>
 <script src="assets/js/ai-stream.js?v=20261128.1"></script>
 <script src="assets/js/ai-markdown.js?v=20261128.4"></script>
 <script src="normal_models.js?v=20261130.11"></script>
-<script src="assets/js/ai.js?v=20261130.12"></script>
+<script src="assets/js/ai.js?v=20261130.16"></script>
 </body>
 </html>

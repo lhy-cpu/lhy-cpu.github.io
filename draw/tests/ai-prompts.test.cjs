@@ -153,9 +153,10 @@ test('both output modes accurately describe the enabled and disabled screenshot 
     assert.match(enabled,/单独的 user 消息/);
     assert.match(enabled,/工具结果仍是 JSON 元数据/);
     assert.match(enabled,/canvasWidth\/canvasHeight.*width\/height/);
-    assert.match(enabled,/每条用户消息最多4次截图尝试/);
-    assert.match(enabled,/失败也计入次数/);
-    assert.match(enabled,/最多8个 API 回合/);
+    assert.match(enabled,/截图和参考图查看不设固定次数/);
+    assert.match(enabled,/上下文接近上限时，新的截图会被拒绝/);
+    assert.doesNotMatch(enabled,/4次/);
+    assert.match(enabled,/API 回合不设固定次数/);assert.doesNotMatch(enabled,/最多8个/);
     assert.match(enabled,/失败不回退已应用的编辑/);
     assert.match(enabled,/不能声称看过不存在、失败或编辑前的截图/);
     for(const item of ['对齐','文字溢出','遮挡','连线接头','裁切','出界','配色'])assert.ok(enabled.includes(item),item);
@@ -202,7 +203,7 @@ test('blank canvas prompt saves image tokens and explicitly scoped IDs override 
 test('regional vision prompts map pixels to source coordinates and preserve readonly asset semantics',()=>{
   const snapshot={elements:[{id:'target'}]};
   const prompt=prompts.instructions(snapshot,'tools',[{assetId:'ref',width:800,height:600}],{vision:true});
-  for(const expected of ['crop','x+px*region.w/image.width','reference.sourceWidth/sourceHeight','reference.region','region.x+px*region.w/image.width','view_reference({assetId,region?})','只读观察','原 assetId','0..1归一化 crop','手动裁切上传','本次可信 width/height','不能凭文字坐标假装看过未发送的局部图像','周边连线和文字上下文','必要时再看全图','尽量只包含目标区域','含参考图局部或全图','共享同一4次限额','局部视野之外的区域未经本次视觉验证','view_canvas({})','当前场景结构仍保留','全图图像不会每轮重发'])assert.ok(prompt.includes(expected),expected);
+  for(const expected of ['crop','x+px*region.w/image.width','reference.sourceWidth/sourceHeight','reference.region','region.x+px*region.w/image.width','view_reference({assetId,region?})','只读观察','原 assetId','0..1归一化 crop','手动裁切上传','本次可信 width/height','不能凭文字坐标假装看过未发送的局部图像','周边连线和文字上下文','必要时再看全图','尽量只包含目标区域','含参考图局部或全图','每张都会占用上下文','局部视野之外的区域未经本次视觉验证','view_canvas({})','当前场景结构仍保留','全图图像不会每轮重发'])assert.ok(prompt.includes(expected),expected);
   const json=prompts.instructions(snapshot,'json',[],{vision:true});
   assert.match(json,/不输出 view_canvas 或 view_reference 调用/);
   for(const vision of [false,1,'true'])assert.doesNotMatch(prompts.instructions(snapshot,'tools',[],{vision}),/可调用 view_reference/);

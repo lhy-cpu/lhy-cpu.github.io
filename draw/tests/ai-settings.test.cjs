@@ -350,19 +350,19 @@ test('a failed handoff omits the oldest turns for this request only and retries 
 
 test('pruning clears old tool arguments, results and canvas state first and skips the summary when enough', async () => {
   let calls = 0;
-  const huge = 'z'.repeat(24000);
-  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 50, prune: true }, async () => ++calls === 1 ? {
+  const huge = 'z'.repeat(22000), later = n => `${n} ` + 'y'.repeat(2400);
+  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 60, prune: true }, async () => ++calls === 1 ? {
     content: '', tool_calls: [{ id: 'call-1', function: { name: 'edit_canvas', arguments: JSON.stringify({ operations: [], note: huge }) } }],
   } : { content: '完成' }, () => ({ big: huge }));
   await h.send('first');
   assert.equal(h.calls[1].messages.filter(message => message.role === 'tool').length, 1);
-  await h.send('second');await h.send('third');
+  await h.send(later('second'));await h.send(later('third'));
   assert.equal(compactions(h).length, 0);
   const last = h.calls.at(-1).messages;
   assert.deepEqual(JSON.parse(last.find(message => message.role === 'tool').content), { omitted: '较早的工具结果已省略' });
   assert.deepEqual(JSON.parse(last.find(message => message.tool_calls).tool_calls[0].function.arguments), { omitted: '较早的工具参数已省略' });
   assert.match(last[1].content, /^\[较早的画布状态已省略，以最新消息附带的画布为准\]\n\n用户消息：\nfirst$/);
-  assert.deepEqual(userTexts(h.calls.at(-1)).slice(1), ['second', 'third']);
+  assert.deepEqual(userTexts(h.calls.at(-1)).slice(1), [later('second'), later('third')]);
   assert.match(h.notices(), /已清理较早 1 轮对话中的截图、画布数据与工具结果/);
 });
 
@@ -546,11 +546,11 @@ test('screenshots are never reference assets and stay in the append-only history
   let captures=0;const sent=[];
   const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return{content:'已查看'};},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
   await h.send('first');await h.send('second');
-  assert.deepEqual(transmittedImages(sent[1]),[fakeScreenshot(1).url,fakeScreenshot(2).url]);
+  assert.deepEqual(transmittedImages(sent[1]),[fakeScreenshot(1).url],'the second message reuses the cached screenshot');
   assert.match(sent[1].find(m=>Array.isArray(m.content)).content[0].text,/较早的截图可能已过期，以最新一张为准/);
   assert.equal(h.instructions[1][2].length,0);
   h.get('aiVision').checked=false;h.get('aiVision').emit('input');await h.send('text only');
-  assert.equal(captures,2);assert.deepEqual(transmittedImages(sent[2]),[]);
+  assert.equal(captures,1);assert.deepEqual(transmittedImages(sent[2]),[]);
   assert.ok(!h.calls[2].tools.some(t=>t.function.name==='view_canvas'));
 });
 
@@ -558,7 +558,7 @@ test('reference images stay available while stale canvas screenshots are pruned'
   let captures=0;const sent=[];
   const h=harness({...configured,vision:true},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return{content:'检查完成'};},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
   await h.addImage();await h.send('reference');await h.send('continue');
-  assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test',fakeScreenshot(1).url,fakeScreenshot(2).url]);
+  assert.deepEqual(transmittedImages(sent[1]),['data:image/jpeg;base64,test',fakeScreenshot(1).url]);
   assert.equal(h.instructions[1][2].length,1);
   assert.match(h.instructions[1][2][0].assetId,/^ref_/);
 });
@@ -579,12 +579,22 @@ test('view requests with unsupported vision or nonempty arguments return an erro
   }
 });
 
-test('snapshot attempts are bounded at four and tool rounds share the existing eight-round limit',async()=>{
+test('neither screenshots nor tool rounds have a fixed count; the loop ends when the model stops',async()=>{
   let captures=0,round=0;const sent=[];
-  const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return viewReply('view'+(++round));},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
-  await h.send();assert.equal(captures,4);assert.equal(h.calls.length,8);assert.equal(h.applications.length,0);assert.equal(h.timers.length,1);
-  assert.ok(sent.slice(4).some(messages=>messages.some(m=>m.role==='tool'&&JSON.parse(m.content).error?.includes('4 次'))));
-  assert.match(h.notices(),/次数上限/);
+  const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return ++round<=20?viewReply('view'+round):{content:'检查完成'};},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
+  await h.send();assert.equal(h.calls.length,21,'20 tool rounds and the final reply');assert.equal(captures,21,'the initial screenshot plus one per requested view');
+  assert.equal(h.applications.length,0);assert.equal(h.timers.length,1,'one total deadline for all rounds');
+  assert.ok(sent.every(messages=>messages.every(m=>m.role!=='tool'||!JSON.parse(m.content).error)));
+  assert.match(h.notices(),/第 21 张/);assert.doesNotMatch(h.notices(),/次数上限/);assert.equal(h.get('aiStatus').textContent,'回复完成');
+});
+
+test('a screenshot is refused only when this message would reach the context threshold',async()=>{
+  let captures=0,round=0;const sent=[];
+  const h=harness({...configured,vision:true,mode:'tools',contextTokens:20000,compressPercent:50},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));if(options.messages.at(-1).content?.includes?.('请暂停当前任务'))return{content:'摘要'};return ++round<=10?viewReply('view'+round):{content:'结束'};},()=>({}),[100,100],{capture:async()=>fakeScreenshot(++captures)});
+  await h.send('x'.repeat(16000));
+  assert.ok(captures>=1&&captures<11,`${captures} of 11 screenshots were sent; the rest were refused near the threshold`);
+  const refused=sent.flatMap(messages=>messages.filter(m=>m.role==='tool')).map(m=>JSON.parse(m.content).error).filter(Boolean);
+  assert.ok(refused.length>0);assert.match(refused[0],/上下文已接近上限（约 [\d.]+k \/ 10k tokens），未再发送截图/);
 });
 
 test('manual stop, document switching and total timeout during capture prevent any API transmission',async()=>{
@@ -606,11 +616,11 @@ test('stale capture is discarded before screenshot display or API transmission',
 
 test('successful tools edits flag earlier screenshots as stale when capture fails or exhausts the budget',async()=>{
   for(const exhaust of [false,true]){
-    let captures=0;const sent=[],replies=exhaust?[viewReply('v1'),viewReply('v2'),viewReply('v3'),editReply('edit'),{content:'结束'}]:[editReply('edit'),{content:'结束'}];
-    const h=harness({...configured,vision:true,mode:'tools'},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return replies.shift();},()=>({}),[100,100],{capture:async()=>{if(!exhaust&&++captures===2)throw Error('failed');return fakeScreenshot(exhaust?++captures:captures);}});
-    await h.send();assert.equal(h.applications.length,1);assert.equal(captures,exhaust?4:2);
-    assert.match(sent.at(-1).at(-1).content,/^本次画布截图未发送：.*对话中较早的截图不反映本批修改。$/);
-    assert.match(h.notices(),exhaust?/4 次截图尝试上限/:/截图生成失败/);
+    let captures=0;const sent=[],replies=[editReply('edit'),{content:'结束'}];
+    const h=harness({...configured,vision:true,mode:'tools',...(exhaust?{contextTokens:20000,compressPercent:50}:{})},async options=>{sent.push(JSON.parse(JSON.stringify(options.messages)));return options.messages.at(-1).content?.includes?.('请暂停当前任务')?{content:'摘要'}:replies.shift();},()=>({}),[100,100],{capture:async()=>{if(!exhaust&&++captures===2)throw Error('failed');return fakeScreenshot(exhaust?++captures:captures);}});
+    await h.send(exhaust?'x'.repeat(33000):'画图');assert.equal(h.applications.length,1);assert.equal(captures,2);
+    assert.ok(sent.some(messages=>messages.some(m=>/^本次画布截图未发送：.*对话中较早的截图不反映本批修改。$/.test(m.content))));
+    assert.match(h.notices(),exhaust?/上下文已接近上限/:/截图生成失败/);
   }
 });
 
@@ -1186,16 +1196,16 @@ test('protocol is a saved setting and pruning never leaks bookkeeping fields int
   assert.equal(harness({ ...configured, protocol: 'responses' }).get('aiProtocol').value, 'responses');
   assert.equal(harness({ ...configured, protocol: 'grpc' }).get('aiProtocol').value, 'chat');
   let calls = 0;
-  const huge = 'z'.repeat(24000);
-  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 50, prune: true, protocol: 'responses' }, async () => {
+  const huge = 'z'.repeat(22000), later = n => `${n} ` + 'y'.repeat(2400);
+  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 60, prune: true, protocol: 'responses' }, async () => {
     const reply = ++calls === 1 ? { content: '', tool_calls: [{ id: 'call-1', function: { name: 'edit_canvas', arguments: JSON.stringify({ operations: [], note: huge }) } }] } : { content: '完成' };
     if (calls === 1) {
       Object.defineProperty(reply, 'responsesOutput', { value: [{ type: 'reasoning', id: 'rs', summary: [], encrypted_content: 'ENC' }], configurable: true });
-      Object.defineProperty(reply, 'reasoningContent', { value: 'z'.repeat(4000), configurable: true });
+      Object.defineProperty(reply, 'reasoningContent', { value: 'z'.repeat(400), configurable: true });
     }
     return reply;
   }, () => ({ big: huge }));
-  await h.send('first');await h.send('second');await h.send('third');
+  await h.send('first');await h.send(later('second'));await h.send(later('third'));
   assert.match(h.notices(), /已清理较早 1 轮对话/);
   const firstReply = h.calls.at(-1).messages.find(message => message.tool_calls);
   assert.equal(firstReply.responsesOutput, undefined, 'a pruned reply is no longer replayed from raw Responses items');
@@ -1277,4 +1287,54 @@ test('思考强度 is a dropdown of the preset levels with the default marked; �
   const unusual = harness({ ...configured, model: 'gpt-6.2-astra', reasoningEffort: 'none' }, undefined, undefined, undefined, { models: presetFetch() });
   assert.equal(unusual.get('aiReasoningChoice').value, '__custom', 'a saved value outside the list shows as custom');
   assert.equal(unusual.get('aiReasoning').hidden, false);assert.equal(unusual.get('aiReasoning').value, 'none');
+});
+
+test('the opening screenshot is sent on a new conversation and after compaction, not on every message', async () => {
+  let captures = 0;
+  const big = n => `turn-${n} ` + 'x'.repeat(16000);
+  const h = harness({ ...configured, vision: true, contextTokens: 20000, compressPercent: 50 }, async options => options.messages.at(-1).content.includes?.('请暂停当前任务') ? { content: '摘要' } : { content: '完成' }, () => ({}), [100, 100], { capture: async () => fakeScreenshot(++captures), snapshot: () => ({ elements: [{ id: 'a' }], selection: [] }) });
+  await h.send('first');assert.equal(captures, 1);
+  await h.send('second');await h.send('third');assert.equal(captures, 1, 'later messages rely on the cached screenshot and structure data');
+  h.get('aiClear').onclick();await h.send('new conversation');assert.equal(captures, 2);
+  await h.send(big(1));await h.send(big(2));assert.equal(captures, 2);
+  await h.send(big(3));
+  const compacted = h.calls.at(-1).messages;
+  assert.match(compacted[1].content, /^（系统交接）/);
+  assert.equal(captures, 2, 'compaction happens inside this send, after its opening check');
+  await h.send('after compaction');
+  assert.equal(captures, 3, 'the first message after compaction sends a fresh screenshot');
+  assert.ok(transmittedImages(h.calls.at(-1).messages).includes(fakeScreenshot(3).url));
+});
+
+test('explicitly targeted elements still get a regional opening view on later messages', async () => {
+  let captures = 0;
+  const h = harness({ ...configured, vision: true }, async () => ({ content: '完成' }), () => ({}), [100, 100], { capture: async () => fakeScreenshot(++captures), snapshot: () => ({ elements: [{ id: 'a' }], selection: ['a'] }) });
+  await h.send('first');await h.send('second');assert.equal(captures, 1);
+  h.get('aiSendSelection').onclick();await h.send('只调整这个');
+  assert.equal(captures, 2);assert.deepEqual(Array.from(h.captures.at(-1)[1].elementIds), ['a']);
+});
+
+test('Codex-style: a turn that fills the context is compacted with its progress and continues', async () => {
+  const huge = 'z'.repeat(20000);
+  let round = 0;
+  const h = harness({ ...configured, mode: 'tools', contextTokens: 20000, compressPercent: 50 }, async options => {
+    if (options.messages.at(-1).content?.includes?.('请暂停当前任务')) return { content: '## 已完成\n- 画了两批节点\n## 下一步\n- 加连线' };
+    round++;
+    return round <= 2 ? { content: `第 ${round} 批`, tool_calls: [{ id: 'call-' + round, function: { name: 'edit_canvas', arguments: JSON.stringify({ operations: [], note: huge }) } }] } : { content: '全部完成' };
+  }, () => ({ ok: true }));
+  await h.send('画一张很大的流程图');
+  const [summary] = compactions(h);
+  assert.ok(summary, 'the turn in progress is summarized');
+  assert.match(summary.messages.at(-1).content, /最后一条用户请求还在进行中/);
+  assert.ok(summary.messages.some(m => m.role === 'tool'), 'the summary request includes this turn\'s tool rounds (cached prefix)');
+  const after = h.calls.at(-1).messages;
+  assert.match(after[1].content, /^（系统交接）[\s\S]*1\. 画一张很大的流程图[\s\S]*## 交接摘要\n## 已完成/);
+  assert.match(after[2].content, /（系统续接）本轮对话已压缩为上方的交接摘要[\s\S]*用户的这条请求：画一张很大的流程图$/);
+  assert.equal(after.length, 3, 'the earlier tool rounds are gone from the context');
+  assert.equal(h.applications.length, 2);
+  assert.match(h.notices(), /上下文已满：已将此前对话连同本轮进度压缩为交接摘要/);
+  assert.equal(h.get('aiStatus').textContent, '已应用 2 批修改');
+  // The next message continues from the bridge, without repeating the continuation request.
+  await h.send('再加一个标题');
+  assert.deepEqual(userTexts(h.calls.at(-1)).slice(2), ['再加一个标题']);
 });
