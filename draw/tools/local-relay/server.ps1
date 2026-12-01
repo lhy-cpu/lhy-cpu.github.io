@@ -150,9 +150,10 @@ public static class FlowSketchLocalRelay {
         Uri uri;
         if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) || (uri.Scheme != "http" && uri.Scheme != "https") ||
             uri.UserInfo.Length != 0 || raw.IndexOfAny(new[] {'?', '#'}) >= 0 ||
-            !(uri.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal) || uri.AbsolutePath.EndsWith("/chat/completions/", StringComparison.Ordinal)) ||
+            !(uri.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal) || uri.AbsolutePath.EndsWith("/chat/completions/", StringComparison.Ordinal) ||
+              uri.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal) || uri.AbsolutePath.EndsWith("/responses/", StringComparison.Ordinal)) ||
             ((uri.Host == "localhost" || uri.Host == "127.0.0.1" || uri.Host == "[::1]" || uri.Host == "::1") && uri.Port == Port))
-            throw new RequestError(400, "Target must be a full HTTP(S) /chat/completions URL without credentials, query, or fragment.");
+            throw new RequestError(400, "Target must be a full HTTP(S) /chat/completions or /responses URL without credentials, query, or fragment.");
         return uri;
     }
     // JavaScriptSerializer accepts JavaScript extensions (single quotes, bare keys).

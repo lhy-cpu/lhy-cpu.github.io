@@ -3,12 +3,16 @@
   const $ = id => document.getElementById(id);
   if(window.FlowSketchEditor.readonly) { $('aiBtn').hidden=true;$('aiPanel').hidden=true;return; }
   const storageKey = 'flowsketch-ai-settings-v1';
-  const defaults = {apiUrl:'',key:'',model:'',vision:true,stream:true,mode:'tools',timeoutSeconds:600,contextTokens:128000,compressPercent:80,prune:false,connection:'direct',relayUrl:'http://127.0.0.1:18765',relayToken:''};
+  const defaults = {apiUrl:'',key:'',model:'',vision:true,stream:true,mode:'tools',timeoutSeconds:600,contextTokens:128000,compressPercent:80,prune:false,reasoningEffort:'',protocol:'chat',modelPreset:'',connection:'direct',relayUrl:'http://127.0.0.1:18765',relayToken:''};
   const validTimeout = value => Number.isInteger(value)&&value>=10&&value<=3600;
   const validContext = value => Number.isInteger(value)&&value>=2000&&value<=10000000;
   const validPercent = value => Number.isInteger(value)&&value>=10&&value<=95;
+  // Free-form reasoning_effort value (models differ: minimal/low/medium/high/xhigh/none…); empty means not sent.
+  const validEffort = value => typeof value==='string'&&(value===''||/^[A-Za-z0-9_-]{1,32}$/.test(value));
   // Shown once to users whose saved settings predate compression, until they confirm the new context fields.
   const upgradeNoticeKey = 'flowsketch-ai-compression-notice-v1';
+  // Model IDs whose "tools need the Responses API" hint was already handled, so it is shown once per model.
+  const protocolNoticeKey = 'flowsketch-ai-protocol-notice-v1';
   let config = {...defaults}, turns = [], summary = null, attachments = [], controller = null, busy = false;
   let contextUsed = 0, upgradePending = false;
   let imageGeneration = 0, assetSequence = 0, stopReason = '';
@@ -77,14 +81,16 @@
   // Local fallback estimate: CJK and other wide characters ≈ 1 token, other text ≈ 4 characters per token.
   const IMAGE_TOKENS = 1500;
   function textTokens(text) {const value=String(text??''),wide=value.replace(/[\x00-\u2e7f]/g,'').length;return wide+Math.ceil((value.length-wide)/4);}
+  const prunedItems=new WeakSet();
   function messageTokens(message) {
     let total=4+(Array.isArray(message.content)?message.content.reduce((sum,part)=>sum+(part.type==='image_url'?IMAGE_TOKENS:textTokens(part.text)),0):textTokens(message.content));
     for(const call of message.tool_calls||[])total+=8+textTokens(call.function?.name)+textTokens(call.function?.arguments);
+    if(typeof message.reasoningContent==='string')total+=textTokens(message.reasoningContent);
     return total;
   }
   const turnTokens = turn => turn.reduce((sum,item)=>sum+messageTokens(item),0);
   const sumTurns = list => list.reduce((sum,turn)=>sum+turnTokens(turn),0);
-  function formatTokens(value) {return value>=1e6?`${Math.round(value/1e5)/10}M`:value>=1e4?`${Math.round(value/1000)}k`:value>=1000?`${Math.round(value/100)/10}k`:String(value);}
+  function formatTokens(value) {return value>=1e6?`${Math.round(value/1e4)/100}M`:value>=1e4?`${Math.round(value/1000)}k`:value>=1000?`${Math.round(value/100)/10}k`:String(value);}
   // OpenAI reports cached prompt tokens in prompt_tokens_details; DeepSeek and Anthropic-style gateways use their own names.
   function readUsage(usage) {
     const input=Number(usage?.prompt_tokens??usage?.input_tokens);
@@ -112,7 +118,7 @@
   // Prune (opencode/Claude Code micro-compaction): bulky observations of older turns become short placeholders.
   const PRUNED_IMAGE='[较早的图片已省略以节省上下文]';
   function prunedFields(item) {
-    if(item.pruned)return null;
+    if(prunedItems.has(item))return null;
     if(canvasFeedback.has(item)||referenceFeedback.has(item))return Array.isArray(item.content)?{content:`[较早的${canvasFeedback.has(item)?'画布截图':'参考图局部'}已省略]`}:null;
     if(item.role==='tool')return String(item.content??'').length>200?{content:JSON.stringify({omitted:'较早的工具结果已省略'})}:null;
     if(item.role!=='user'){
@@ -131,7 +137,12 @@
     for(const turn of list)for(const item of turn){
       const fields=prunedFields(item);if(!fields)continue;
       saved+=messageTokens(item)-messageTokens({...item,...fields});
-      if(apply)Object.assign(item,fields,{pruned:true});
+      if(apply){
+        Object.assign(item,fields);prunedItems.add(item);
+        // A pruned reply is resent from its edited fields instead of the raw Responses items.
+        if(item.responsesOutput)Object.defineProperty(item,'responsesOutput',{value:undefined,configurable:true});
+        if(typeof item.reasoningContent==='string')Object.defineProperty(item,'reasoningContent',{value:'（较早的思考内容已省略）',configurable:true});
+      }
     }
     return saved;
   }
@@ -168,7 +179,7 @@
     return stripped;
   }
   function stopRequest(reason) {if(busy){stopReason=reason;controller?.abort();}}
-  const settingsFields = ['aiUrl','aiKey','aiModel','aiVision','aiStream','aiMode','aiTimeout','aiContextTokens','aiCompressPercent','aiPrune','aiConnection','aiRelayUrl','aiRelayToken'];
+  const settingsFields = ['aiUrl','aiKey','aiModel','aiVision','aiStream','aiMode','aiTimeout','aiContextTokens','aiCompressPercent','aiPrune','aiReasoning','aiProtocol','aiConnection','aiRelayUrl','aiRelayToken'];
   let legacySettings = false;
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
@@ -181,6 +192,9 @@
       contextTokens:validContext(saved.contextTokens)?saved.contextTokens:defaults.contextTokens,
       compressPercent:validPercent(saved.compressPercent)?saved.compressPercent:defaults.compressPercent,
       prune:typeof saved.prune==='boolean'?saved.prune:defaults.prune,
+      reasoningEffort:validEffort(saved.reasoningEffort)?saved.reasoningEffort:defaults.reasoningEffort,
+      protocol:saved.protocol==='responses'?'responses':'chat',
+      modelPreset:typeof saved.modelPreset==='string'?saved.modelPreset.slice(0,200):'',
       connection:saved.connection==='local'?'local':'direct',
       relayUrl:typeof saved.relayUrl==='string'?saved.relayUrl:defaults.relayUrl,relayToken:''
     };
@@ -193,22 +207,114 @@
     $('aiUrl').value=config.apiUrl; $('aiKey').value=config.key; $('aiModel').value=config.model;
     $('aiVision').checked=config.vision; $('aiStream').checked=config.stream; $('aiMode').value=config.mode;
     $('aiTimeout').value=config.timeoutSeconds;
-    $('aiContextTokens').value=config.contextTokens;$('aiCompressPercent').value=config.compressPercent;$('aiPrune').checked=config.prune;
+    $('aiContextTokens').value=config.contextTokens;$('aiCompressPercent').value=config.compressPercent;$('aiPrune').checked=config.prune;$('aiReasoning').value=config.reasoningEffort;$('aiProtocol').value=config.protocol;
     $('aiConnection').value=config.connection;$('aiRelayUrl').value=config.relayUrl;$('aiRelayToken').value=config.relayToken;
     syncConfig();
   }
   function syncConfig() {
     $('aiRelaySettings').hidden=config.connection!=='local';$('aiRelayTest').hidden=config.connection!=='local';$('aiDirectTest').hidden=config.connection==='local';if(config.connection==='local')$('aiDirectResult').hidden=true;
-    $('aiModelBadge').textContent=config.model ? `${config.model} · ${config.vision?'文字 + 图片':'文字'}`:'配置后开始创作';
+    $('aiModelBadge').textContent=config.model ? `${config.model} · ${config.vision?'文字 + 图片':'文字'}${config.reasoningEffort?` · 思考 ${config.reasoningEffort}`:''}${config.protocol==='responses'?' · Responses':''}`:'配置后开始创作';
     $('aiAttach').disabled=busy||!config.vision;
     $('aiAttach').title=config.vision?'添加参考图片（最多 4 张）':'请先启用模型支持图片输入';
     if(!config.vision) {attachments=[];pruneAssets();imageGeneration++;renderAttachments();}
     $('aiPrompt').placeholder=config.vision?'描述想法，或添加参考图片…':'描述你的想法，AI 会直接修改画布…';
-    renderContextUsage();renderUpgradeNotice();
+    renderContextUsage();renderUpgradeNotice();renderPreset();
   }
+  // Common models from normal_models.js: picking one fills its parameters as a template; any field can
+  // still be changed afterwards, and the picker shows which ones differ from the template.
+  let presets=[],presetsState='loading';
+  const validPreset=item=>!!item&&typeof item==='object'&&typeof item.id==='string'&&/^[A-Za-z0-9._:\/@+-]{1,200}$/.test(item.id)&&
+    typeof item.name==='string'&&item.name.length>0&&item.name.length<=80&&['chat','responses'].includes(item.protocol)&&validContext(item.contextTokens)&&
+    (item.maxContextTokens===undefined||validContext(item.maxContextTokens)&&item.maxContextTokens>=item.contextTokens)&&
+    (item.chatToolCalls===undefined||typeof item.chatToolCalls==='boolean')&&(item.chatToolCallsEffort===undefined||validEffort(item.chatToolCallsEffort)&&!!item.chatToolCallsEffort)&&
+    typeof item.toolCalls==='boolean'&&typeof item.vision==='boolean'&&validEffort(item.reasoningEffort??'')&&
+    (item.reasoningEfforts===undefined||Array.isArray(item.reasoningEfforts)&&item.reasoningEfforts.length<=12&&item.reasoningEfforts.every(value=>validEffort(value)&&value))&&
+    (item.provider===undefined||typeof item.provider==='string'&&item.provider.length<=40)&&(item.note===undefined||typeof item.note==='string'&&item.note.length<=300);
+  const templateOf=preset=>({model:preset.id,contextTokens:preset.contextTokens,protocol:preset.protocol,mode:preset.toolCalls?'tools':'json',vision:preset.vision,reasoningEffort:preset.reasoningEffort||''});
+  const templateLabels={model:'模型名',contextTokens:'上下文大小',protocol:'接口协议',mode:'修改方式',vision:'图片输入',reasoningEffort:'思考强度'};
+  // modelPreset: the chosen template id, 'custom' after choosing 自定义, or '' (older settings: match by model name).
+  function currentPreset(){return config.modelPreset==='custom'?null:presets.find(item=>item.id===config.modelPreset)||presets.find(item=>item.id===config.model)||null}
+  function renderPreset() {
+    const select=$('aiModelPreset'),info=$('aiModelPresetInfo');
+    if(presetsState!=='ready'){
+      select.disabled=true;select.replaceChildren(Object.assign(document.createElement('option'),{value:'',textContent:presetsState==='loading'?'正在读取常用模型…':'常用模型列表不可用，请直接填写模型名'}));
+      info.hidden=presetsState!=='failed';info.textContent=presetsState==='failed'?'未能载入 normal_models.js，或其中没有有效的模型。仍可手动填写模型名和下方参数。':'';renderProtocolNotice();return;
+    }
+    const preset=currentPreset(),changes=preset?Object.entries(templateOf(preset)).filter(([key,value])=>config[key]!==value).map(([key])=>templateLabels[key]):[];
+    const options=[Object.assign(document.createElement('option'),{value:'',textContent:'自定义'}),...presets.map(item=>Object.assign(document.createElement('option'),{value:item.id,textContent:`${item.name}${item.provider?` · ${item.provider}`:''}${item===preset&&changes.length?'（已修改）':''}`}))];
+    select.replaceChildren(...options);select.value=preset?preset.id:'';select.disabled=busy;
+    info.replaceChildren();info.hidden=false;
+    if(!preset){info.textContent='自定义：请按所用模型的能力填写下方参数。选择常用模型会套用其模型名、上下文大小、接口协议、修改方式、图片输入和默认思考强度，之后仍可逐项修改。';return;}
+    const yes=value=>value?'支持':'不支持';
+    info.append(`${preset.id} · 上下文 ${formatTokens(preset.contextTokens)}${preset.maxContextTokens>preset.contextTokens?`（最大 ${formatTokens(preset.maxContextTokens)}）`:''} · 工具调用${yes(preset.toolCalls)} · 图片${yes(preset.vision)} · 默认思考 ${preset.reasoningEffort||'不发送'}${preset.reasoningEfforts?.length?`（可选 ${preset.reasoningEfforts.join(' / ')}）`:''} · ${preset.protocol==='responses'?'Responses API':'Chat Completions'}${preset.note?`。${preset.note}`:''}`);
+    if(changes.length){
+      const changed=document.createElement('span');changed.className='ai-preset-changed';changed.textContent=` 已基于此模板修改：${changes.join('、')}。`;
+      const restore=document.createElement('button');restore.type='button';restore.className='ai-text-btn';restore.textContent='恢复模板设置';restore.disabled=busy;restore.onclick=()=>applyPreset(preset);
+      info.append(changed,restore);
+    }
+    renderProtocolNotice();
+  }
+  // One-time hint for settings (usually saved before Responses support) that use a model's tools over Chat
+  // Completions where its provider does not allow it: GPT-6.2 Astra/Sol and 6.1 Terra need the Responses API,
+  // GPT-6 Luna only calls tools there with reasoning effort none.
+  let protocolNoticeFor='';
+  function handledProtocolNotices(){try{const list=JSON.parse(localStorage.getItem(protocolNoticeKey));return Array.isArray(list)?list.filter(id=>typeof id==='string'):[];}catch{return [];}}
+  function markProtocolNotice(id){const list=handledProtocolNotices();if(!list.includes(id)){list.push(id);try{localStorage.setItem(protocolNoticeKey,JSON.stringify(list.slice(-50)));}catch{/* Hidden for this page only. */}}}
+  function protocolProblem() {
+    const preset=presetsState==='ready'&&presets.find(item=>item.id===config.model);
+    if(!preset||config.protocol!=='chat'||config.mode!=='tools')return null;
+    if(preset.chatToolCalls===false)return{preset,effort:''};
+    if(preset.chatToolCallsEffort&&config.reasoningEffort!==preset.chatToolCallsEffort)return{preset,effort:preset.chatToolCallsEffort};
+    return null;
+  }
+  function renderProtocolNotice() {
+    const problem=protocolProblem(),notice=$('aiProtocolNotice');
+    // Fixing the setting by hand also counts as handling the hint.
+    if(protocolNoticeFor&&(!problem||problem.preset.id!==protocolNoticeFor))markProtocolNotice(protocolNoticeFor);
+    const show=!!problem&&!handledProtocolNotices().includes(problem.preset.id);
+    protocolNoticeFor=show?problem.preset.id:'';notice.hidden=!show;
+    $('aiBtn').classList.toggle('ai-notice',upgradePending||show);
+    if(!show)return;
+    $('aiProtocolNoticeTitle').textContent=`「${problem.preset.name}」调用工具需要 Responses API`;
+    $('aiProtocolNoticeText').textContent=problem.effort
+      ?`当前为 Chat Completions + 工具调用模式。按 OpenAI 文档，该模型在 Chat Completions 下只有思考强度为 ${problem.effort} 时才能调用工具，否则 AI 可能无法修改画布。可以切换到 Responses API（同一个 API URL，路径自动改为 /responses），或把思考强度改为 ${problem.effort}；所用中转服务只提供 Chat Completions 时，也可以改用通用模式。`
+      :'当前为 Chat Completions + 工具调用模式。按 OpenAI 文档，该模型在 Chat Completions 下不支持工具调用，AI 可能无法修改画布。可以切换到 Responses API（同一个 API URL，路径自动改为 /responses）；所用中转服务只提供 Chat Completions 时，可以改用通用模式。';
+    $('aiProtocolEffort').hidden=!problem.effort;$('aiProtocolEffort').textContent=`思考强度改为 ${problem.effort}`;
+    for(const id of ['aiProtocolSwitch','aiProtocolEffort','aiProtocolJson','aiProtocolDismiss'])$(id).disabled=busy;
+  }
+  function resolveProtocolNotice(change) {
+    if(busy||!protocolNoticeFor)return;
+    const id=protocolNoticeFor;markProtocolNotice(id);
+    try{change?.();readSettings();$('aiSettingsStatus').textContent=change?'已更新设置，可以继续对话。':'';}catch(e){$('aiSettings').open=true;$('aiSettingsStatus').textContent=e.message;}
+    renderProtocolNotice();
+  }
+  $('aiProtocolSwitch').onclick=()=>resolveProtocolNotice(()=>{$('aiProtocol').value='responses';});
+  $('aiProtocolEffort').onclick=()=>resolveProtocolNotice(()=>{const problem=protocolProblem();if(problem)$('aiReasoning').value=problem.effort;});
+  $('aiProtocolJson').onclick=()=>resolveProtocolNotice(()=>{$('aiMode').value='json';});
+  $('aiProtocolDismiss').onclick=()=>resolveProtocolNotice(null);
+  function applyPreset(preset) {
+    if(busy)return;
+    const template=templateOf(preset);
+    $('aiModel').value=template.model;$('aiContextTokens').value=template.contextTokens;$('aiProtocol').value=template.protocol;
+    $('aiMode').value=template.mode;$('aiVision').checked=template.vision;$('aiReasoning').value=template.reasoningEffort;
+    cancelVisionCheck(true);cancelDirectCheck(true);
+    try{readSettings(preset.id);$('aiSettingsStatus').textContent=`已套用「${preset.name}」模板，可继续修改任一参数。`;}catch(e){$('aiSettingsStatus').textContent=e.message;}
+  }
+  // normal_models.js sets window.FlowSketchNormalModels; a script (unlike fetch) also loads from file://.
+  function loadPresets() {
+    const data=window.FlowSketchNormalModels,seen=new Set();
+    presets=(Array.isArray(data?.models)?data.models:[]).filter(item=>validPreset(item)&&!seen.has(item.id)&&seen.add(item.id)).slice(0,50);
+    presetsState=presets.length?'ready':'failed';
+    renderPreset();
+  }
+  $('aiModelPreset').addEventListener('change',()=>{
+    const preset=presets.find(item=>item.id===$('aiModelPreset').value);
+    if(preset){applyPreset(preset);return;}
+    try{readSettings('custom');}catch(e){$('aiSettingsStatus').textContent=e.message;}
+  });
   function renderUpgradeNotice() {
     $('aiUpgradeNotice').hidden=!upgradePending;$('aiContextGroup').classList.toggle('ai-attention',upgradePending);
-    $('aiBtn').classList.toggle('ai-notice',upgradePending);
+    $('aiBtn').classList.toggle('ai-notice',upgradePending||!!protocolNoticeFor);
     $('aiBtn').title=upgradePending?'AI 对话已改为自动压缩，请填写上下文大小和压缩触发百分比':'';
     $('aiUpgradeDismiss').textContent=`使用当前值（${formatTokens(config.contextTokens)} · ${config.compressPercent}%）`;
   }
@@ -217,17 +323,19 @@
     try{localStorage.setItem(upgradeNoticeKey,'done');}catch{/* The notice stays dismissed for this page. */}
     renderUpgradeNotice();
   }
-  function readSettings() {
+  function readSettings(modelPreset=config.modelPreset) {
     const timeoutValue=$('aiTimeout').value.trim(),timeoutSeconds=Number(timeoutValue);
     if(!timeoutValue||!validTimeout(timeoutSeconds))throw Error('请求超时必须填写 10–3600 秒之间的整数。');
     const contextValue=$('aiContextTokens').value.trim(),contextTokens=Number(contextValue);
     if(!contextValue||!validContext(contextTokens))throw Error('上下文大小必须填写 2000–10000000 之间的整数（单位 tokens）。');
     const percentValue=$('aiCompressPercent').value.trim(),compressPercent=Number(percentValue);
     if(!percentValue||!validPercent(compressPercent))throw Error('压缩触发百分比必须填写 10–95 之间的整数。');
+    const reasoningEffort=$('aiReasoning').value.trim();
+    if(!validEffort(reasoningEffort))throw Error('思考强度只能包含字母、数字、下划线或横线（最多 32 个字符），留空表示不发送。');
     const next={apiUrl:$('aiUrl').value.trim(),key:$('aiKey').value.trim(),model:$('aiModel').value.trim(),
-      vision:$('aiVision').checked,stream:$('aiStream').checked,mode:$('aiMode').value,timeoutSeconds,contextTokens,compressPercent,prune:$('aiPrune').checked,
+      vision:$('aiVision').checked,stream:$('aiStream').checked,mode:$('aiMode').value,timeoutSeconds,contextTokens,compressPercent,prune:$('aiPrune').checked,reasoningEffort,protocol:$('aiProtocol').value==='responses'?'responses':'chat',modelPreset,
       connection:$('aiConnection').value==='local'?'local':'direct',relayUrl:$('aiRelayUrl').value.trim(),relayToken:$('aiRelayToken').value.trim()};
-    if(['apiUrl','model','mode','vision'].some(key=>next[key]!==config[key]))usageMark=null;
+    if(['apiUrl','model','mode','vision','reasoningEffort','protocol'].some(key=>next[key]!==config[key]))usageMark=null;
     config=next;
     syncConfig();
     const {relayToken:sessionToken,...saved}=config;
@@ -235,7 +343,7 @@
     catch {$('aiConfigState').textContent='本地存储不可用';$('aiSettingsStatus').textContent='浏览器不允许本地存储，配置仅在本次页面会话有效。';}
   }
   function validateConfig() {
-    window.FlowSketchAIClient.endpoint(config.apiUrl);
+    window.FlowSketchAIClient.endpoint(config.apiUrl,config.protocol);
     if(!config.model) throw Error('请先填写模型名。');
     if(config.model.length>200) throw Error('模型名过长，请检查。');
     if(config.connection==='local'){
@@ -247,7 +355,7 @@
     if(['aiConnection','aiRelayUrl','aiRelayToken'].includes(id)){
       relayCheck?.abort();relayCheck=null;$('aiRelayTest').disabled=busy;$('aiRelayStatus').textContent='';
     }
-    if(['aiUrl','aiKey','aiModel','aiConnection','aiRelayUrl','aiRelayToken'].includes(id)){cancelVisionCheck(true);cancelDirectCheck(true);}
+    if(['aiUrl','aiKey','aiModel','aiProtocol','aiConnection','aiRelayUrl','aiRelayToken'].includes(id)){cancelVisionCheck(true);cancelDirectCheck(true);}
     try{readSettings();}catch(e){$('aiSettingsStatus').textContent=e.message;}
   }));
   $('aiRelayGuide').onclick=()=>{if(!busy)window.FlowSketchEditor.openRelayHelp?.();};
@@ -340,7 +448,8 @@
       if(directCheck!==check)return;
       const allowed='跨域（CORS）已允许当前网页';
       if(ok)directResult(`✓ 连接成功：接口可以访问，${allowed}，可以直接使用。`);
-      else if(status===401||status===403)directResult(`${allowed}，但接口拒绝了 API Key（HTTP ${status}），请检查 Key 及访问权限。`,{error:true});
+      else if(status===401)directResult(`${allowed}，但接口拒绝了 API Key（HTTP 401），请检查 Key 及访问权限。`,{error:true});
+      else if(status===403)directResult(`${allowed}，但接口拒绝了访问（HTTP 403）。请检查 Key 及访问权限；部分服务商即使允许跨域，也会拒绝浏览器直连，可尝试改用本地转发（中转）方式。`,{error:true,relay:true});
       else if(status===404)directResult(`${allowed}，但接口返回 HTTP 404，请检查 API 地址和模型名。`,{error:true});
       else if(status===429)directResult(`${allowed}，但请求被限流或额度不足（HTTP 429），请稍后重试并检查额度。`,{error:true});
       else if(status>=500)directResult(`${allowed}，但服务暂时异常（HTTP ${status}），请稍后重试。`,{error:true});
@@ -400,14 +509,20 @@
     if(value){relayCheck?.abort();relayCheck=null;if(directCheck){cancelDirectCheck();directResult('已开始发送消息，连接测试已取消。');}if(visionCheck){cancelVisionCheck();$('aiVisionStatus').textContent='已开始发送消息，图片测试已取消。';}}
     busy=value;$('aiSend').hidden=value;$('aiStop').hidden=!value;
     $('aiPrompt').disabled=value;$('aiClear').disabled=value;
-    [...settingsFields,'aiSave','aiForget','aiRelayGuide','aiUpgradeDismiss'].forEach(id=>$(id).disabled=value);
+    [...settingsFields,'aiSave','aiForget','aiRelayGuide','aiUpgradeDismiss','aiModelPreset'].forEach(id=>$(id).disabled=value);
     $('aiRelayTest').disabled=value||!!relayCheck;$('aiVisionTest').disabled=value||!!visionCheck;$('aiDirectTest').disabled=value||!!directCheck;
     syncConfig();
     syncSelection();renderTargets();$('aiActivity').hidden=!value;
     if(!value)$('aiPrompt').focus();
   }
-  function scrollChat() {
-    const log=$('aiMessages');log.scrollTop=log.scrollHeight;
+  // Follow streamed output only while the reader is at the bottom, like chat apps: scrolling up stops the
+  // follow until they return to the bottom. Follow scrolls are instant, because the panel's smooth scrolling
+  // restarted on every streamed chunk would keep dragging the reader back down.
+  let followChat=true;
+  $('aiMessages').addEventListener('scroll',()=>{const log=$('aiMessages');followChat=log.scrollHeight-log.scrollTop-log.clientHeight<48;},{passive:true});
+  function scrollChat(force=false) {
+    const log=$('aiMessages');if(force)followChat=true;if(!followChat)return;
+    if(typeof log.scrollTo==='function')log.scrollTo({top:log.scrollHeight,behavior:'instant'});else log.scrollTop=log.scrollHeight;
   }
   function message(role,text='',images=[]) {
     $('aiWelcome').hidden=true;
@@ -419,7 +534,7 @@
       bindCrop(img,item);
     });node.append(list);}
     const body=document.createElement('div');body.className='ai-message-body';body.textContent=text;node.append(body);
-    $('aiMessages').append(node);scrollChat();return {node,body};
+    $('aiMessages').append(node);scrollChat(role==='user');return {node,body};
   }
   // Assistant replies render Markdown and LaTeX; plain text keeps the cheap textContent path.
   function setReply(body,value) {
@@ -518,6 +633,39 @@
     return parsed.operations;
   }
   $('aiStop').onclick=()=>stopRequest('user');
+  // Unsupported reasoning_effort: let the user correct the value or switch it off, then resend the message.
+  function reasoningDialog(value,supported,resend) {
+    const editor=window.FlowSketchEditor;
+    if(!editor.showDialog){$('aiSettings').open=true;$('aiReasoning').focus();return;}
+    const body=document.createElement('div');body.className='ai-reasoning-dialog';
+    const intro=document.createElement('p');intro.textContent=`所选模型「${config.model}」不接受思考强度「${value}」（以 reasoning_effort 发送），本条消息没有发送。`;
+    const label=document.createElement('label');label.textContent='思考强度';label.htmlFor='aiReasoningFix';
+    const input=document.createElement('input');input.className='field';input.id='aiReasoningFix';input.value=value;input.autocomplete='off';input.spellcheck=false;input.setAttribute('list','aiReasoningOptions');
+    const status=document.createElement('p');status.className='ai-settings-status';status.setAttribute('role','status');
+    body.append(intro);
+    if(supported.length){
+      const options=document.createElement('div');options.className='ai-reasoning-options';
+      const caption=document.createElement('span');caption.textContent='接口提示支持：';options.append(caption);
+      for(const item of supported){const chip=document.createElement('button');chip.type='button';chip.className='btn';chip.textContent=item;chip.onclick=()=>{input.value=item;input.focus();};options.append(chip);}
+      body.append(options);
+    }
+    const tip=document.createElement('p');tip.className='hint';tip.textContent='改成模型支持的值后重新发送，或关闭思考强度（不发送该参数）。设置会同步保存到「接口与模型设置」。';
+    body.append(label,input,tip,status);
+    const apply=effort=>{
+      if(busy)return;
+      if(!validEffort(effort)){status.textContent='思考强度只能包含字母、数字、下划线或横线（最多 32 个字符）。';input.focus();return;}
+      $('aiReasoning').value=effort;
+      try{readSettings();}catch(e){status.textContent=e.message;return;}
+      editor.closeDialog();return resend();
+    };
+    input.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing){event.preventDefault();apply(input.value.trim());}});
+    editor.showDialog('思考强度不受支持',body,[
+      {label:'取消',onClick:()=>editor.closeDialog()},
+      {label:'关闭思考强度并发送',onClick:()=>apply('')},
+      {label:'使用此值重新发送',primary:true,onClick:()=>apply(input.value.trim())}
+    ]);
+    setTimeout(()=>{input.focus();input.select?.();},0);
+  }
   async function send(event) {
     event.preventDefault();if(busy)return;
     try{readSettings();window.FlowSketchEditor.assertEditable();validateConfig();}catch(e){$('aiSettings').open=true;$('aiSettingsStatus').textContent=e.message;return;}
@@ -547,7 +695,7 @@
     const tools=window.FlowSketchAIPrompts.tools(requestConfig.vision);
     const systemMessage={role:'system',content:window.FlowSketchAIPrompts.system(requestConfig.mode,{vision:requestConfig.vision})};
     const fixedTokens=textTokens(systemMessage.content)+(requestConfig.mode==='tools'?textTokens(JSON.stringify(tools)):0);
-    const contextLimit=Math.floor(requestConfig.contextTokens*requestConfig.compressPercent/100),cacheKey=`flowsketch-v1-${requestConfig.mode}-${requestConfig.vision?'vision':'text'}`;
+    const contextLimit=Math.floor(requestConfig.contextTokens*requestConfig.compressPercent/100),cacheKey=`flowsketch-v1-${requestConfig.protocol}-${requestConfig.mode}-${requestConfig.vision?'vision':'text'}`;
     // OpenAI: use one stable key for requests sharing a reusable prefix; every conversation starts with this system prompt and these tools.
     let omitted=0,compactFailed=false,contextWarned=false;
     const history=()=>turns.slice(omitted).flat();
@@ -571,6 +719,7 @@
         notice(`已将较早的 ${count} 轮对话压缩为交接摘要（约 ${formatTokens(before)} → ${formatTokens(measure())} tokens）。`);
       }catch(error){
         if(signal.aborted)throw new DOMException('Aborted','AbortError');
+        if(error.code==='REASONING_UNSUPPORTED')throw error;
         // Like Codex on overflow: drop the oldest turns for this request only, keeping recent context intact.
         compactFailed=true;usageMark=null;
         while(omitted<turns.length-1&&measure()>=contextLimit)omitted++;
@@ -801,6 +950,24 @@
     }catch(e){
       if(pending){pending.node.classList.remove('pending');if(pending.body.textContent==='正在思考…')pending.body.textContent='回复中断。';}
       if(!applied){const index=turns.lastIndexOf(turn);if(index>=0){turns.splice(index,1);usageMark=null;}pruneAssets();}
+      if(!signal.aborted&&e.code==='REASONING_UNSUPPORTED'){
+        const value=requestConfig.reasoningEffort,supported=Array.isArray(e.supported)?e.supported:[];
+        const resend=()=>{
+          if(busy)return;
+          const sameFile=window.FlowSketchEditor.snapshot().fileId===requestFileId;
+          if(applied&&!sameFile){notice('已切换文件，无法继续上一条请求，请重新描述需求。');return;}
+          $('aiPrompt').value=applied?'请继续完成上一条请求：已应用的修改保留在当前画布上，请根据最新画布数据检查并补全剩余部分。':text;
+          targetIds=sameFile?currentTargets(targets):[];renderTargets();
+          attachments=config.vision&&sameFile&&!applied?images.slice():[];
+          for(const item of attachments)assetRegistry.set(item.assetId,{src:item.url,name:item.name,width:item.width,height:item.height});
+          pruneAssets();renderAttachments();return send({preventDefault(){}});
+        };
+        const hint=notice(`接口不接受思考强度「${value}」，本条消息没有发送。${supported.length?`接口提示支持：${supported.join('、')}。`:''}请修改思考强度，或关闭后重新发送。`+(applied?' 已完成的修改仍保留，可撤销。':''),true);
+        const fix=document.createElement('button');fix.type='button';fix.className='btn';fix.textContent='修改思考强度';
+        fix.onclick=()=>{if(!busy)reasoningDialog(value,supported,resend);};hint.node.append(fix);
+        $('aiStatus').textContent='思考强度不受支持';scrollChat();
+        reasoningDialog(value,supported,resend);return;
+      }
       if(!signal.aborted&&e.code==='IMAGE_UNSUPPORTED'&&requestConfig.vision){
         disableVision();
         const resumable=applied||text||targets.length;
@@ -823,9 +990,9 @@
       const interrupted=/连接失败|流意外中断|缺少结束标记|Failed to fetch|network/i.test(e.message||'');
       const detail=timedOut?`请求超过 ${requestConfig.timeoutSeconds} 秒，已停止。`:signal.aborted?(stopReason==='document'?'已切换文件，停止当前生成。':'已停止生成。'):e instanceof SyntaxError?'AI 返回的编辑 JSON 无法解析，未应用本批修改。':interrupted?`${e.message} 页面总时限为 ${requestConfig.timeoutSeconds} 秒；也可检查上游或 Nginx 的 proxy_read_timeout，当前信息无法确定中断原因。`:e.message;
       const failure=notice(detail+(applied?' 已完成的修改仍保留，可撤销。':''),!signal.aborted);
-      if(!signal.aborted&&['NETWORK_OR_CORS','LOCAL_RELAY_UNAVAILABLE'].includes(e.code)){
+      if(!signal.aborted&&['NETWORK_OR_CORS','DIRECT_FORBIDDEN','LOCAL_RELAY_UNAVAILABLE'].includes(e.code)){
         const setup=document.createElement('button');setup.type='button';setup.className='btn';
-        setup.textContent=e.code==='NETWORK_OR_CORS'?'使用本地转发':'检查本地转发设置';setup.onclick=openRelaySetup;failure.node.append(setup);
+        setup.textContent=e.code==='NETWORK_OR_CORS'?'使用本地转发':e.code==='DIRECT_FORBIDDEN'?'尝试本地转发（中转）':'检查本地转发设置';setup.onclick=openRelaySetup;failure.node.append(setup);
       }
       $('aiStatus').textContent=timedOut?'已达请求总时限':signal.aborted?(stopReason==='document'?'文件切换 · 已停止':'已停止'):interrupted?'连接或上游回复中断':'请求失败';
       if(stopReason==='document')return;
@@ -838,5 +1005,5 @@
   }
   $('aiForm').addEventListener('submit',send);
   function isBlankCanvas(){const elements=window.FlowSketchEditor.snapshot().elements;return Array.isArray(elements)&&elements.length===0;}
-  resetConversation();fillSettings();syncSelection();if(config.apiUrl&&config.model&&!upgradePending)$('aiSettings').open=false;
+  resetConversation();fillSettings();syncSelection();loadPresets();if(config.apiUrl&&config.model&&!upgradePending)$('aiSettings').open=false;
 })();

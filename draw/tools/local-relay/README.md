@@ -58,7 +58,7 @@ PowerShell 命令的 `ExecutionPolicy Bypass` 只作用于这次进程，不修�
 ## 请求和隐私
 
 - 业务接口为 `GET /health` 和 `POST /proxy`，都检查准确的 Origin、Host 和随机 Token。CORS `OPTIONS` 预检不需要 Token，也不会发给上游。
-- 网页通过 `X-FlowSketch-Target` 指定完整 HTTP(S) `/chat/completions` 地址，不允许 URL 用户名、密码、查询参数或片段，不跟随重定向。
+- 网页通过 `X-FlowSketch-Target` 指定完整 HTTP(S) `/chat/completions`（Chat Completions）或 `/responses`（Responses API）地址，不允许 URL 用户名、密码、查询参数或片段，不跟随重定向。
 - 转发 JSON 请求体、`Authorization` 和 `Accept` 等必要协议头。浏览器 Cookie、Referer、Origin、服务 Token 不发给上游，也不转发上游 Cookie。
 - 请求包含用户发送的聊天、画布及启用的图片，API Key 经本机服务传给配置的接口。服务不保存配置、不记录请求日志或正文，不显示 API Key。
 - 请求最多 40 MiB、最长 3600 秒，支持 JSON / SSE 流式返回；网页取消后终止上游请求。网页可设置更短的整轮超时。PowerShell 和 Python 要求普通浏览器 JSON 字符串上传的 Content-Length，不接受手写 chunked 上传。

@@ -6,7 +6,7 @@
   <title>FlowSketch · 流程说明图绘制引擎</title>
   <link rel="icon" type="image/svg+xml" href="assets/flowsketch-icon.svg">
   <link rel="stylesheet" href="assets/vendor/katex.min.css">
-  <link rel="stylesheet" href="assets/css/ai.css?v=20261130.2">
+  <link rel="stylesheet" href="assets/css/ai.css?v=20261130.8">
   <link rel="stylesheet" href="assets/css/ai-relay-help.css?v=20261029.3">
   <link rel="stylesheet" href="assets/css/ai-preview.css?v=20261029.3">
   <link rel="stylesheet" href="assets/css/image-editor.css?v=20261012.1">
@@ -76,11 +76,18 @@
         <p>原「上下文轮数」限制已取消。现在会携带完整对话，并且只在末尾追加，便于命中接口缓存、降低费用。占用达到「压缩触发百分比」时，先清理较早的截图和工具结果；仍不足时，由模型把较早的对话压缩为交接摘要。请按所用模型的上下文窗口填写设置中的「上下文大小」和「压缩触发百分比」，然后点击「保存并收起」。</p>
         <div class="ai-upgrade-actions"><button type="button" class="btn primary" id="aiUpgradeFill">去填写</button><button type="button" class="btn" id="aiUpgradeDismiss">使用当前值</button></div>
       </div>
+      <div id="aiProtocolNotice" class="ai-upgrade-notice" role="note" hidden>
+        <strong id="aiProtocolNoticeTitle">调用工具需要 Responses API</strong>
+        <p id="aiProtocolNoticeText"></p>
+        <div class="ai-upgrade-actions"><button type="button" class="btn primary" id="aiProtocolSwitch">切换到 Responses</button><button type="button" class="btn" id="aiProtocolEffort" hidden>思考强度改为 none</button><button type="button" class="btn" id="aiProtocolJson">改用通用模式</button><button type="button" class="btn" id="aiProtocolDismiss">不再提示</button></div>
+      </div>
       <details id="aiSettings" class="ai-settings" open>
         <summary><span>接口与模型设置</span><span id="aiConfigState">仅存本机</span></summary>
         <div class="ai-settings-body">
           <label for="aiUrl">API URL</label><input class="field" id="aiUrl" type="url" placeholder="https://api.example.com/v1/chat/completions" autocomplete="off" spellcheck="false">
           <label for="aiKey">API Key</label><div class="ai-key-row"><input class="field" id="aiKey" type="password" placeholder="sk-…（本地接口可留空）" autocomplete="off" spellcheck="false"><button class="btn" id="aiShowKey" aria-label="显示 API Key">显示</button></div>
+          <label for="aiModelPreset">常用模型</label><select class="field" id="aiModelPreset" aria-describedby="aiModelPresetInfo"><option value="">正在读取常用模型…</option></select>
+          <p id="aiModelPresetInfo" class="ai-privacy ai-preset-info" role="status" hidden></p>
           <label for="aiModel">模型名</label><input class="field" id="aiModel" placeholder="填写接口提供的模型 ID" autocomplete="off" spellcheck="false">
           <label for="aiConnection">连接方式</label><select class="field" id="aiConnection"><option value="direct">浏览器直连</option><option value="local">本地转发 · 解决供应商跨域限制</option></select>
           <div id="aiRelaySettings" class="ai-relay-settings" hidden>
@@ -99,6 +106,11 @@
             <label class="check ai-prune-option"><input id="aiPrune" type="checkbox" aria-describedby="aiContextHint"> 压缩前先清理较早的截图与工具结果</label>
             <p id="aiContextHint" class="ai-privacy">按所用模型的上下文窗口填写，例如 128000、400000 或 1000000，默认 128000。对话只在末尾追加、不改写已发送的内容，便于接口命中提示缓存。占用达到该百分比（默认 80%）时，由当前模型把较早的对话压缩为交接摘要，并保留用户近期的原始消息；压缩会额外调用一次模型，计入本次请求时限。勾选「先清理」时，会先把较早对话中的截图、画布数据与工具结果换成简短占位，省下足够空间就不再压缩；不勾选则只做压缩，对已发送内容的改动更少。占用优先按接口返回的用量计算，否则为本地估算。</p>
           </div>
+          <label for="aiReasoning">思考强度</label><input class="field" id="aiReasoning" list="aiReasoningOptions" placeholder="留空则不发送，例如 low、medium、high" autocomplete="off" spellcheck="false" maxlength="32" aria-describedby="aiReasoningHint">
+          <datalist id="aiReasoningOptions"><option value="none"></option><option value="minimal"></option><option value="low"></option><option value="medium"></option><option value="high"></option><option value="xhigh"></option><option value="max"></option><option value="ultra"></option></datalist>
+          <p id="aiReasoningHint" class="ai-privacy">以 <code>reasoning_effort</code> 原样发送给模型，可填写所用模型支持的任意值；留空不发送，按模型默认。强度越高，思考越久、输出 token 越多。接口不支持时会弹窗提示修改或关闭。对话中途修改会使已缓存的前缀失效，建议在新对话开始时调整。</p>
+          <label for="aiProtocol">接口协议</label><select class="field" id="aiProtocol" aria-describedby="aiProtocolHint"><option value="chat">Chat Completions · 兼容接口通用</option><option value="responses">Responses API · OpenAI GPT-6 系列调用工具需要</option></select>
+          <p id="aiProtocolHint" class="ai-privacy">多数兼容接口只提供 Chat Completions。OpenAI GPT-6.2 Astra、Sol 和 GPT-6.1 Terra 只能通过 Responses API 调用工具；使用 Responses 时对话不保存在服务商处（store:false），思考内容以加密形式随后续请求回传。两种协议使用同一个 API URL，路径会自动切换为 /chat/completions 或 /responses。</p>
           <label for="aiMode">修改方式</label><select class="field" id="aiMode"><option value="tools" selected>工具调用 · 模型需支持 tools</option><option value="json">通用模式 · 结构化指令</option></select>
           <div class="ai-options"><label class="check"><input id="aiVision" type="checkbox" checked aria-describedby="aiVisionHint"> 模型支持图片输入</label><label class="check"><input id="aiStream" type="checkbox" checked> 流式回复</label></div>
           <p id="aiVisionHint" class="ai-privacy">启用后会发送当前画布截图，并在修改后让 AI 检查、修正。空白画布省略初始截图；指定元素时优先发送目标周边局部。每条消息最多尝试查看图片 4 次；工具模式可主动查看画布或参考图的指定区域。</p>
@@ -118,7 +130,7 @@
         <div id="aiAttachments" class="ai-attachments"></div>
         <textarea id="aiPrompt" placeholder="描述你的想法，AI 会直接修改画布…" rows="3" aria-label="发送给 AI 的消息" maxlength="20000"></textarea>
         <div class="ai-composer-actions"><button type="button" class="btn icon" id="aiAttach" title="请先启用模型支持图片输入" aria-label="添加图片" disabled>＋</button><span id="aiInputHint">Enter 发送 · Shift+Enter 换行</span><button type="button" class="btn" id="aiStop" hidden>停止</button><button class="btn primary" id="aiSend" type="submit" aria-label="发送消息">发送 ↑</button></div>
-        <p class="ai-footnote">AI 的每批修改均可用顶部「撤销」恢复 · <span id="appVersion" title="前端资源版本">20261130.4</span></p>
+        <p class="ai-footnote">AI 的每批修改均可用顶部「撤销」恢复 · <span id="appVersion" title="前端资源版本">20261130.11</span></p>
       </form>
       <input id="aiImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
     </aside>
@@ -140,7 +152,7 @@
 <script src="assets/js/image-editor.js?v=20261012.1"></script>
 <script src="assets/js/image-controls.js?v=20261012.1"></script>
 <script src="assets/js/ai-engine.js?v=20261130.2"></script>
-<script src="assets/js/ai-client.js?v=20261130.1"></script>
+<script src="assets/js/ai-client.js?v=20261130.8"></script>
 <script>
 (()=>{'use strict';
   const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)], uid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
@@ -609,6 +621,8 @@
   window.FlowSketchEditor={
     readonly:previewMode||Boolean(projectUrl),assertEditable:assertAIEditable,
     openRelayHelp:()=>window.FlowSketchAIRelayHelp.open({show:modal,close:closeModal,origin:window.location.origin}),
+    showDialog(title,body,actions=[]){modal(title,'','');$('#modalBody').append(body);let foot=$('#modalFoot');for(let action of actions){let b=document.createElement('button');b.type='button';b.className='btn'+(action.primary?' primary':'');b.textContent=action.label;b.onclick=()=>action.onClick();foot.append(b)}},
+    closeDialog:()=>closeModal(),
     snapshot:()=>({...clone(project),selection:selection.slice(),fileId:activeFileId}),
     capture(expected,{signal,region,elementIds=[]}={}){
       const assertCurrent=()=>{
@@ -656,6 +670,7 @@
 <script src="assets/js/ai-relay-help.js?v=20261128.1"></script>
 <script src="assets/js/ai-stream.js?v=20261128.1"></script>
 <script src="assets/js/ai-markdown.js?v=20261128.4"></script>
-<script src="assets/js/ai.js?v=20261130.3"></script>
+<script src="normal_models.js?v=20261130.11"></script>
+<script src="assets/js/ai.js?v=20261130.11"></script>
 </body>
 </html>

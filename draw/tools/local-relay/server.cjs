@@ -148,9 +148,9 @@ function createRelay({ origins = DEFAULT_ORIGINS, token = crypto.randomBytes(32)
         try {
             const raw = req.headers['x-flowsketch-target'];
             target = new URL(raw);
-            if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password || target.search || target.hash || /[?#]/.test(raw) || !/\/chat\/completions\/?$/.test(target.pathname)) throw new Error();
+            if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password || target.search || target.hash || /[?#]/.test(raw) || !/\/(?:chat\/completions|responses)\/?$/.test(target.pathname)) throw new Error();
             if (['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && Number(target.port || (target.protocol === 'https:' ? 443 : 80)) === actualPort) throw new Error();
-        } catch { return reply(400, 'Target must be a full HTTP(S) /chat/completions URL without credentials, query, or fragment.'); }
+        } catch { return reply(400, 'Target must be a full HTTP(S) /chat/completions or /responses URL without credentials, query, or fragment.'); }
         let size = 0;
         const chunks = [];
         let upstream;

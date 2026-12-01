@@ -191,13 +191,13 @@ def main():
                 raw_target = self.headers.get('X-FlowSketch-Target', '')
                 try:
                     target = urlsplit(raw_target)
-                    if target.scheme not in ('http', 'https') or not target.hostname or target.username or target.password or '?' in raw_target or '#' in raw_target or not re.search(r'/chat/completions/?$', target.path):
+                    if target.scheme not in ('http', 'https') or not target.hostname or target.username or target.password or '?' in raw_target or '#' in raw_target or not re.search(r'/(?:chat/completions|responses)/?$', target.path):
                         raise ValueError()
                     if target.hostname in ('127.0.0.1', 'localhost', '::1') and (target.port or (443 if target.scheme == 'https' else 80)) == args.port:
                         raise ValueError()
                     target_port = target.port
                 except ValueError:
-                    return self.reply(400, 'Target must be a full HTTP(S) /chat/completions URL without credentials, query, or fragment.')
+                    return self.reply(400, 'Target must be a full HTTP(S) /chat/completions or /responses URL without credentials, query, or fragment.')
                 if self.headers.get('Transfer-Encoding') or not self.headers.get('Content-Length', '').isdigit():
                     return self.reply(411, 'Content-Length required.')
                 size = int(self.headers['Content-Length'])

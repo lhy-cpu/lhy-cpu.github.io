@@ -387,3 +387,146 @@ test('an endpoint that rejects the optional cache parameters is retried once wit
   await assert.rejects(other.complete({ config, messages: [], cacheKey: 'k' }), /HTTP 400/);
   assert.equal(bodies.length - before, 1, 'unrelated 400 errors are not retried');
 });
+
+test('reasoning_effort is sent only when set and a rejection is reported without retrying or echoing upstream text', async () => {
+  const bodies = [];
+  const ok = client(async (_url, options) => { bodies.push(JSON.parse(options.body)); return json(wire()); });
+  await ok.complete({ config, messages: [] });assert.equal('reasoning_effort' in bodies[0], false);
+  await ok.complete({ config: { ...config, reasoningEffort: ' high ' }, messages: [] });assert.equal(bodies[1].reasoning_effort, 'high');
+  const reply = (status, message) => async (_url, options) => { bodies.push(JSON.parse(options.body)); return new Response(JSON.stringify({ error: { message } }), { status }); };
+  const before = bodies.length;
+  await assert.rejects(client(reply(400, "Unsupported value: 'reasoning_effort' does not support 'xhigh' with this model. Supported values are: 'low', 'medium', and 'high'. secret-key")).complete({ config: { ...config, reasoningEffort: 'xhigh' }, messages: [], cacheKey: 'k' }),
+    error => error.code === 'REASONING_UNSUPPORTED' && JSON.stringify(error.supported) === '["low","medium","high"]' && !error.message.includes('secret') && !error.message.includes('xhigh'));
+  assert.equal(bodies.length - before, 1, 'not retried even though optional cache parameters were sent');
+  await assert.rejects(client(reply(400, 'Unrecognized request argument supplied: reasoning_effort')).complete({ config: { ...config, reasoningEffort: 'low' }, messages: [], cacheKey: 'k' }),
+    error => error.code === 'REASONING_UNSUPPORTED' && error.supported.length === 0);
+  await assert.rejects(client(reply(400, 'reasoning is unavailable')).complete({ config, messages: [] }), error => error.code === undefined && /HTTP 400/.test(error.message), 'no effort sent: an ordinary error');
+  await assert.rejects(client(async () => json({ error: { message: 'Invalid reasoning effort' } })).complete({ config: { ...config, reasoningEffort: 'turbo' }, messages: [] }), error => error.code === 'REASONING_UNSUPPORTED');
+});
+
+test('a direct 403 suggests trying the local relay; a 403 through the relay does not', async () => {
+  await assert.rejects(request(client(async () => new Response('secret-key', { status: 403 }))),
+    error => error.code === 'DIRECT_FORBIDDEN' && /HTTP 403/.test(error.message) && /可尝试改用本地转发（中转）方式/.test(error.message) && !error.message.includes('secret-key'));
+  await assert.rejects(request(client(async () => new Response('', { status: 401 }))), error => error.code === undefined && /请检查 API Key 及访问权限。$/.test(error.message));
+  const relayed = { config: { ...config, connection: 'local', relayUrl: 'http://127.0.0.1:18765', relayToken: 'token' } };
+  await assert.rejects(request(client(async () => new Response('', { status: 403 })), relayed), error => error.code === undefined && /HTTP 403/.test(error.message) && !/本地转发（中转）/.test(error.message));
+});
+
+const responsesConfig = { ...config, protocol: 'responses', mode: 'tools' };
+const responsesWire = (output, extra = {}) => ({ id: 'resp_1', status: 'completed', output, usage: { input_tokens: 2048, output_tokens: 30, input_tokens_details: { cached_tokens: 1920 } }, ...extra });
+
+test('Responses endpoints are derived from the same API URL as Chat Completions', () => {
+  const api = client(async () => json(wire()));
+  for (const [input, expected] of [
+    ['https://api.openai.com', 'https://api.openai.com/v1/responses'],
+    ['https://api.openai.com/v1', 'https://api.openai.com/v1/responses'],
+    ['https://api.openai.com/v1/chat/completions', 'https://api.openai.com/v1/responses'],
+    ['https://gw.example/openai/v1/responses/', 'https://gw.example/openai/v1/responses'],
+  ]) assert.equal(api.endpoint(input, 'responses'), expected);
+  assert.equal(api.endpoint('https://api.openai.com/v1/responses'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(api.endpoint('https://api.openai.com/v1'), 'https://api.openai.com/v1/chat/completions');
+});
+
+test('Responses requests convert the chat history: developer prompt, input items, function tools and reasoning', async () => {
+  const seen = [];
+  const api = client(async (url, options) => { seen.push({ url, body: JSON.parse(options.body) }); return json(responsesWire([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好' }] }])); });
+  const tools = [{ type: 'function', function: { name: 'edit_canvas', description: '编辑', parameters: { type: 'object', properties: {} } } }];
+  const messages = [
+    { role: 'system', content: '规则' },
+    { role: 'user', content: '画图' },
+    { role: 'assistant', content: '好的', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'edit_canvas', arguments: '{"operations":[]}' } }] },
+    { role: 'tool', tool_call_id: 'call_1', content: '{"ok":true}' },
+    { role: 'user', content: [{ type: 'text', text: '截图' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
+  ];
+  await api.complete({ config: { ...responsesConfig, reasoningEffort: 'medium' }, messages, tools, cacheKey: 'flowsketch-v1-tools-vision' });
+  const { url, body } = seen[0];
+  assert.equal(url, 'https://api.example/v1/responses');
+  assert.equal('messages' in body, false);assert.equal('stream_options' in body, false);assert.equal('reasoning_effort' in body, false);
+  assert.deepEqual(body.input, [
+    { role: 'developer', content: '规则' },
+    { role: 'user', content: '画图' },
+    { role: 'assistant', content: '好的' },
+    { type: 'function_call', call_id: 'call_1', name: 'edit_canvas', arguments: '{"operations":[]}' },
+    { type: 'function_call_output', call_id: 'call_1', output: '{"ok":true}' },
+    { role: 'user', content: [{ type: 'input_text', text: '截图' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'auto' }] },
+  ]);
+  assert.deepEqual(body.tools, [{ type: 'function', name: 'edit_canvas', description: '编辑', parameters: { type: 'object', properties: {} }, strict: false }]);
+  assert.equal(body.tool_choice, 'auto');assert.equal(body.store, false);
+  assert.deepEqual(body.reasoning, { effort: 'medium', summary: 'auto' });
+  assert.equal(body.prompt_cache_key, 'flowsketch-v1-tools-vision');
+  await api.complete({ config: { ...responsesConfig, mode: 'json' }, messages: [], tools });
+  assert.equal('tools' in seen[1].body, false);assert.equal('reasoning' in seen[1].body, false);
+});
+
+test('Responses JSON output becomes an assistant message and replays encrypted reasoning on the next request', async () => {
+  const seen = [];
+  const output = [
+    { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: '先想想' }], encrypted_content: 'ENC' },
+    { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '我来画。' }] },
+    { type: 'function_call', id: 'fc_1', call_id: 'call_9', name: 'edit_canvas', arguments: '{"operations":[]}', status: 'completed' },
+  ];
+  const api = client(async (_url, options) => { seen.push(JSON.parse(options.body)); return json(responsesWire(output)); });
+  const reply = await api.complete({ config: responsesConfig, messages: [{ role: 'user', content: 'hi' }], tools: [] });
+  assert.deepEqual(plain(reply), { role: 'assistant', content: '我来画。', tool_calls: [{ id: 'call_9', type: 'function', function: { name: 'edit_canvas', arguments: '{"operations":[]}' } }] });
+  assert.equal(reply.usage.input_tokens_details.cached_tokens, 1920);
+  await api.complete({ config: responsesConfig, messages: [{ role: 'user', content: 'hi' }, reply, { role: 'tool', tool_call_id: 'call_9', content: '{}' }], tools: [] });
+  assert.deepEqual(seen[1].input.slice(1), [
+    { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: '先想想' }], encrypted_content: 'ENC' },
+    { role: 'assistant', content: '我来画。' },
+    { type: 'function_call', call_id: 'call_9', name: 'edit_canvas', arguments: '{"operations":[]}' },
+    { type: 'function_call_output', call_id: 'call_9', output: '{}' },
+  ]);
+  await assert.rejects(client(async () => json(responsesWire([], { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }))).complete({ config: responsesConfig, messages: [] }), /长度限制截断/);
+  await assert.rejects(client(async () => json({ error: { message: 'secret-key' } })).complete({ config: responsesConfig, messages: [] }), error => !error.message.includes('secret-key'));
+});
+
+test('Responses SSE streams text, reasoning summaries and function arguments, finishing on response.completed', async () => {
+  const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  const final = responsesWire([
+    { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'ENC' },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好的。' }] },
+    { type: 'function_call', call_id: 'call_1', name: 'edit_canvas', arguments: '{"operations":[]}' },
+  ]);
+  const payload = ev('response.created', { response: { id: 'resp_1', status: 'in_progress' } })
+    + ev('response.reasoning_summary_part.added', {}) + ev('response.reasoning_summary_text.delta', { delta: '规划' })
+    + ev('response.reasoning_summary_part.added', {}) + ev('response.reasoning_summary_text.delta', { delta: '布局' })
+    + ev('response.output_text.delta', { delta: '好的' }) + ev('response.output_text.delta', { delta: '。' })
+    + ev('response.output_item.added', { output_index: 2, item: { type: 'function_call', call_id: 'call_1', name: 'edit_canvas', arguments: '' } })
+    + ev('response.function_call_arguments.delta', { output_index: 2, delta: '{"operations":' }) + ev('response.function_call_arguments.delta', { output_index: 2, delta: '[]}' })
+    + ev('response.completed', { response: final });
+  const deltas = [], progress = [];
+  const reply = await client(async () => stream(payload, [5, 17, 3])).complete({ config: { ...responsesConfig, stream: true }, messages: [], tools: [], onDelta: (_d, full) => deltas.push(full), onProgress: event => progress.push(event) });
+  assert.deepEqual(deltas, ['好的', '好的。']);
+  assert.deepEqual(progress.filter(e => e.type === 'reasoning').map(e => e.text), ['规划', '规划\n\n布局']);
+  assert.deepEqual(progress.filter(e => e.type === 'tool').map(e => [e.index, e.name, e.arguments]), [[0, 'edit_canvas', ''], [0, 'edit_canvas', '{"operations":'], [0, 'edit_canvas', '{"operations":[]}']]);
+  assert.deepEqual(plain(reply), { role: 'assistant', content: '好的。', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'edit_canvas', arguments: '{"operations":[]}' } }] });
+  assert.equal(reply.usage.input_tokens, 2048);
+  await assert.rejects(client(async () => stream(ev('response.output_text.delta', { delta: '半截' }))).complete({ config: { ...responsesConfig, stream: true }, messages: [] }), /意外中断或缺少结束标记/);
+  await assert.rejects(client(async () => stream(ev('error', { code: 'unsupported_value', message: "Unsupported value: 'reasoning.effort' does not support 'none' with this model. Supported values are: 'low', 'medium', and 'high'." })))
+    .complete({ config: { ...responsesConfig, stream: true, reasoningEffort: 'none' }, messages: [] }), error => error.code === 'REASONING_UNSUPPORTED' && JSON.stringify(error.supported) === '["low","medium","high"]');
+});
+
+test('the connection test uses the configured protocol', async () => {
+  const calls = [];
+  const api = directClient(async (url, options) => { calls.push([url, JSON.parse(options.body)]); return { ok: true, status: 200, body: null }; }, { protocol: 'https:' });
+  await api.checkDirect({ ...config, protocol: 'responses' });
+  assert.equal(calls[0][0], 'https://api.example/v1/responses');
+  assert.deepEqual(calls[0][1], { model: 'model', input: '连接测试，请只回复 OK。', stream: true, store: false });
+});
+
+test('reasoning_content returned by DeepSeek-style APIs is passed back only on requests that carry tools', async () => {
+  const bodies = [];
+  const payload = event({ reasoning_content: '先' }) + event({ reasoning_content: '想' }) + event({ content: '好' }, 'stop') + 'data: [DONE]\n\n';
+  const api = client(async (_url, options) => { bodies.push(JSON.parse(options.body)); return bodies.length === 1 ? stream(payload) : json(wire()); });
+  const reply = await api.complete({ config: { ...config, stream: true, mode: 'tools' }, messages: [{ role: 'user', content: 'a' }], tools: [] });
+  assert.equal(reply.reasoningContent, '先想');
+  assert.deepEqual(plain(reply), { role: 'assistant', content: '好' }, 'kept as metadata, not as an enumerable field');
+  await api.complete({ config: { ...config, mode: 'tools' }, messages: [{ role: 'user', content: 'a' }, reply, { role: 'user', content: 'b' }], tools: [] });
+  assert.deepEqual(bodies[1].messages[1], { role: 'assistant', content: '好', reasoning_content: '先想' });
+  await api.complete({ config: { ...config, mode: 'json' }, messages: [{ role: 'user', content: 'a' }, reply], tools: [] });
+  assert.equal('reasoning_content' in bodies[2].messages[1], false);
+  const openRouterStyle = await client(async () => stream(event({ reasoning: '想' }) + event({ content: '好' }, 'stop') + 'data: [DONE]\n\n')).complete({ config: { ...config, stream: true }, messages: [] });
+  assert.equal(openRouterStyle.reasoningContent, undefined, 'only the reasoning_content field is echoed back');
+  const viaJson = await client(async () => json({ choices: [{ message: { role: 'assistant', content: '好', reasoning_content: '想' }, finish_reason: 'stop' }] })).complete({ config, messages: [] });
+  assert.equal(viaJson.reasoningContent, '想');
+});

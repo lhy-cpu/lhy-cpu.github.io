@@ -84,7 +84,7 @@ Import the [native formula example](examples/native-math.json) to inspect seven 
 
 ## Browser AI Assistant
 
-Use the top-right **AI** panel to configure an OpenAI-compatible Chat Completions endpoint, key, and model. Both JSON and tools modes are supported. Settings stay in the current browser; requests use the configured API directly by default, or your local relay when selected. Neither route relays through the webpage hosting server.
+Use the top-right **AI** panel to configure an OpenAI-compatible Chat Completions or Responses endpoint, key, and model; common models listed in `normal_models.js` can be picked as templates. Both JSON and tools modes are supported. Settings stay in the current browser; requests use the configured API directly by default, or your local relay when selected. Neither route relays through the webpage hosting server.
 
 Enable **Model supports image input** to attempt a canvas screenshot when sending and after each successful edit. The model can inspect alignment, overlaps, text, and connectors. Screenshots include visible canvas images and text, hide grids and editing handles, and exclude chat, settings, and keys. Blank canvases omit screenshots.
 

@@ -130,9 +130,12 @@ for (const runtime of ['node', 'python', 'powershell']) {
             for (const name of ['origin', 'cookie', 'referer', 'x-flowsketch-token', 'x-flowsketch-target']) assert.equal(captured.headers[name], undefined, name);
         });
         await t.test('reject malformed JSON, wrong content type and unsafe targets', async () => {
-            for (const value of ['https://user:key@example.com/v1/chat/completions', target + '?key=secret', target + '#x', 'file:///chat/completions', target.replace('/chat/completions', '/models')]) {
+            for (const value of ['https://user:key@example.com/v1/chat/completions', target + '?key=secret', target + '#x', 'file:///chat/completions', target.replace('/chat/completions', '/models'), target.replace('/chat/completions', '/responsesx')]) {
                 assert.equal((await post({}, { 'X-FlowSketch-Target': value })).status, 400, value);
             }
+            // Responses API targets are forwarded like Chat Completions ones (the mock upstream answers 429).
+            assert.equal((await post({}, { 'X-FlowSketch-Target': target.replace('/chat/completions', '/responses') })).status, 429);
+            assert.equal(captured.method, 'POST');
             assert.equal((await post({}, { 'Content-Type': 'text/plain' })).status, 415);
             assert.equal((await request({ method: 'POST', route: '/proxy', headers: { ...proxyHeaders, 'Content-Length': '1' }, body: '{' })).status, 400);
             assert.equal((await post([])).status, 400);
