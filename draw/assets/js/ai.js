@@ -234,7 +234,26 @@
   const templateLabels={model:'模型名',contextTokens:'上下文大小',protocol:'接口协议',mode:'修改方式',vision:'图片输入',reasoningEffort:'思考强度'};
   // modelPreset: the chosen template id, 'custom' after choosing 自定义, or '' (older settings: match by model name).
   function currentPreset(){return config.modelPreset==='custom'?null:presets.find(item=>item.id===config.modelPreset)||presets.find(item=>item.id===config.model)||null}
+  // 思考强度 is a dropdown of the preset's levels (or common ones) so every level stays selectable;
+  // 「自定义…」 reveals the text box, which keeps holding the actual value.
+  const COMMON_EFFORTS=['none','minimal','low','medium','high','xhigh','max','ultra'];
+  let reasoningCustom=false;
+  function renderReasoningChoice() {
+    const select=$('aiReasoningChoice'),input=$('aiReasoning'),preset=presetsState==='ready'?currentPreset():null;
+    const levels=preset?.reasoningEfforts?.length?preset.reasoningEfforts:COMMON_EFFORTS,value=config.reasoningEffort;
+    const custom=reasoningCustom||(!!value&&!levels.includes(value));
+    const option=(v,label)=>Object.assign(document.createElement('option'),{value:v,textContent:label});
+    select.replaceChildren(option('','不发送（按模型默认）'),...levels.map(level=>option(level,level+(preset&&level===preset.reasoningEffort?'（默认）':''))),option('__custom','自定义…'));
+    select.value=custom?'__custom':value;select.disabled=busy;input.hidden=!custom;
+  }
+  $('aiReasoningChoice').addEventListener('change',()=>{
+    const choice=$('aiReasoningChoice').value;reasoningCustom=choice==='__custom';
+    if(!reasoningCustom)$('aiReasoning').value=choice;
+    try{readSettings();}catch(e){$('aiSettingsStatus').textContent=e.message;}
+    renderReasoningChoice();if(reasoningCustom)$('aiReasoning').focus();
+  });
   function renderPreset() {
+    renderReasoningChoice();
     const select=$('aiModelPreset'),info=$('aiModelPresetInfo');
     if(presetsState!=='ready'){
       select.disabled=true;select.replaceChildren(Object.assign(document.createElement('option'),{value:'',textContent:presetsState==='loading'?'正在读取常用模型…':'常用模型列表不可用，请直接填写模型名'}));
@@ -289,14 +308,14 @@
     renderProtocolNotice();
   }
   $('aiProtocolSwitch').onclick=()=>resolveProtocolNotice(()=>{$('aiProtocol').value='responses';});
-  $('aiProtocolEffort').onclick=()=>resolveProtocolNotice(()=>{const problem=protocolProblem();if(problem)$('aiReasoning').value=problem.effort;});
+  $('aiProtocolEffort').onclick=()=>resolveProtocolNotice(()=>{const problem=protocolProblem();if(problem){$('aiReasoning').value=problem.effort;reasoningCustom=false;}});
   $('aiProtocolJson').onclick=()=>resolveProtocolNotice(()=>{$('aiMode').value='json';});
   $('aiProtocolDismiss').onclick=()=>resolveProtocolNotice(null);
   function applyPreset(preset) {
     if(busy)return;
     const template=templateOf(preset);
     $('aiModel').value=template.model;$('aiContextTokens').value=template.contextTokens;$('aiProtocol').value=template.protocol;
-    $('aiMode').value=template.mode;$('aiVision').checked=template.vision;$('aiReasoning').value=template.reasoningEffort;
+    $('aiMode').value=template.mode;$('aiVision').checked=template.vision;$('aiReasoning').value=template.reasoningEffort;reasoningCustom=false;
     cancelVisionCheck(true);cancelDirectCheck(true);
     try{readSettings(preset.id);$('aiSettingsStatus').textContent=`已套用「${preset.name}」模板，可继续修改任一参数。`;}catch(e){$('aiSettingsStatus').textContent=e.message;}
   }
@@ -509,7 +528,7 @@
     if(value){relayCheck?.abort();relayCheck=null;if(directCheck){cancelDirectCheck();directResult('已开始发送消息，连接测试已取消。');}if(visionCheck){cancelVisionCheck();$('aiVisionStatus').textContent='已开始发送消息，图片测试已取消。';}}
     busy=value;$('aiSend').hidden=value;$('aiStop').hidden=!value;
     $('aiPrompt').disabled=value;$('aiClear').disabled=value;
-    [...settingsFields,'aiSave','aiForget','aiRelayGuide','aiUpgradeDismiss','aiModelPreset'].forEach(id=>$(id).disabled=value);
+    [...settingsFields,'aiSave','aiForget','aiRelayGuide','aiUpgradeDismiss','aiModelPreset','aiReasoningChoice'].forEach(id=>$(id).disabled=value);
     $('aiRelayTest').disabled=value||!!relayCheck;$('aiVisionTest').disabled=value||!!visionCheck;$('aiDirectTest').disabled=value||!!directCheck;
     syncConfig();
     syncSelection();renderTargets();$('aiActivity').hidden=!value;
@@ -636,7 +655,7 @@
   // Unsupported reasoning_effort: let the user correct the value or switch it off, then resend the message.
   function reasoningDialog(value,supported,resend) {
     const editor=window.FlowSketchEditor;
-    if(!editor.showDialog){$('aiSettings').open=true;$('aiReasoning').focus();return;}
+    if(!editor.showDialog){$('aiSettings').open=true;reasoningCustom=true;renderReasoningChoice();$('aiReasoning').focus();return;}
     const body=document.createElement('div');body.className='ai-reasoning-dialog';
     const intro=document.createElement('p');intro.textContent=`所选模型「${config.model}」不接受思考强度「${value}」（以 reasoning_effort 发送），本条消息没有发送。`;
     const label=document.createElement('label');label.textContent='思考强度';label.htmlFor='aiReasoningFix';
@@ -654,7 +673,7 @@
     const apply=effort=>{
       if(busy)return;
       if(!validEffort(effort)){status.textContent='思考强度只能包含字母、数字、下划线或横线（最多 32 个字符）。';input.focus();return;}
-      $('aiReasoning').value=effort;
+      $('aiReasoning').value=effort;reasoningCustom=false;
       try{readSettings();}catch(e){status.textContent=e.message;return;}
       editor.closeDialog();return resend();
     };

@@ -1253,3 +1253,28 @@ test('the hint offers the 通用 mode or dismissal, and covers Luna only when it
   await settle();
   assert.equal(unreadable.get('aiProtocolNotice').hidden, true, 'no model list: no guess');
 });
+
+const choiceOptions = h => h.get('aiReasoningChoice').children.map(option => [option.value, option.textContent]);
+test('思考强度 is a dropdown of the preset levels with the default marked; 自定义 reveals a free text box', async () => {
+  const h = harness(configured, undefined, undefined, undefined, { models: presetFetch() });
+  assert.deepEqual(choiceOptions(h).map(([value]) => value), ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', '__custom'], 'common levels for a custom model');
+  assert.equal(h.get('aiReasoningChoice').value, '');assert.equal(h.get('aiReasoning').hidden, true);
+  h.get('aiModelPreset').value = 'gpt-6.2-sol';h.get('aiModelPreset').emit('change');
+  assert.deepEqual(choiceOptions(h), [['', '不发送（按模型默认）'], ['low', 'low'], ['medium', 'medium（默认）'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max'], ['ultra', 'ultra'], ['__custom', '自定义…']]);
+  assert.equal(h.get('aiReasoningChoice').value, 'medium');
+  for (const level of ['low', 'xhigh', 'ultra', '']) {
+    h.get('aiReasoningChoice').value = level;h.get('aiReasoningChoice').emit('change');
+    assert.equal(JSON.parse(h.stored.get(storageKey)).reasoningEffort, level);assert.equal(h.get('aiReasoningChoice').value, level);
+  }
+  h.get('aiReasoningChoice').value = '__custom';h.get('aiReasoningChoice').emit('change');
+  assert.equal(h.get('aiReasoning').hidden, false);assert.equal(h.get('aiReasoningChoice').value, '__custom');
+  h.get('aiReasoning').value = 'turbo';h.get('aiReasoning').emit('input');
+  assert.equal(JSON.parse(h.stored.get(storageKey)).reasoningEffort, 'turbo');assert.equal(h.get('aiReasoningChoice').value, '__custom');
+  h.get('aiReasoningChoice').value = 'high';h.get('aiReasoningChoice').emit('change');
+  assert.equal(h.get('aiReasoning').hidden, true);assert.equal(h.get('aiReasoning').value, 'high');
+  const deepseek = harness({ ...configured, model: 'deepseek-flash', reasoningEffort: 'high' }, undefined, undefined, undefined, { models: presetFetch() });
+  assert.deepEqual(choiceOptions(deepseek).map(([value, text]) => text), ['不发送（按模型默认）', 'low', 'high（默认）', 'max', '自定义…']);
+  const unusual = harness({ ...configured, model: 'gpt-6.2-astra', reasoningEffort: 'none' }, undefined, undefined, undefined, { models: presetFetch() });
+  assert.equal(unusual.get('aiReasoningChoice').value, '__custom', 'a saved value outside the list shows as custom');
+  assert.equal(unusual.get('aiReasoning').hidden, false);assert.equal(unusual.get('aiReasoning').value, 'none');
+});

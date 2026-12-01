@@ -6,7 +6,7 @@
   <title>FlowSketch · 流程说明图绘制引擎</title>
   <link rel="icon" type="image/svg+xml" href="assets/flowsketch-icon.svg">
   <link rel="stylesheet" href="assets/vendor/katex.min.css">
-  <link rel="stylesheet" href="assets/css/ai.css?v=20261130.8">
+  <link rel="stylesheet" href="assets/css/ai.css?v=20261130.12">
   <link rel="stylesheet" href="assets/css/ai-relay-help.css?v=20261029.3">
   <link rel="stylesheet" href="assets/css/ai-preview.css?v=20261029.3">
   <link rel="stylesheet" href="assets/css/image-editor.css?v=20261012.1">
@@ -106,9 +106,9 @@
             <label class="check ai-prune-option"><input id="aiPrune" type="checkbox" aria-describedby="aiContextHint"> 压缩前先清理较早的截图与工具结果</label>
             <p id="aiContextHint" class="ai-privacy">按所用模型的上下文窗口填写，例如 128000、400000 或 1000000，默认 128000。对话只在末尾追加、不改写已发送的内容，便于接口命中提示缓存。占用达到该百分比（默认 80%）时，由当前模型把较早的对话压缩为交接摘要，并保留用户近期的原始消息；压缩会额外调用一次模型，计入本次请求时限。勾选「先清理」时，会先把较早对话中的截图、画布数据与工具结果换成简短占位，省下足够空间就不再压缩；不勾选则只做压缩，对已发送内容的改动更少。占用优先按接口返回的用量计算，否则为本地估算。</p>
           </div>
-          <label for="aiReasoning">思考强度</label><input class="field" id="aiReasoning" list="aiReasoningOptions" placeholder="留空则不发送，例如 low、medium、high" autocomplete="off" spellcheck="false" maxlength="32" aria-describedby="aiReasoningHint">
+          <label for="aiReasoningChoice">思考强度</label><select class="field" id="aiReasoningChoice" aria-describedby="aiReasoningHint"><option value="">不发送（按模型默认）</option></select><input class="field ai-reasoning-custom" id="aiReasoning" placeholder="输入模型支持的思考强度，例如 low、high" autocomplete="off" spellcheck="false" maxlength="32" aria-label="自定义思考强度" aria-describedby="aiReasoningHint" hidden>
           <datalist id="aiReasoningOptions"><option value="none"></option><option value="minimal"></option><option value="low"></option><option value="medium"></option><option value="high"></option><option value="xhigh"></option><option value="max"></option><option value="ultra"></option></datalist>
-          <p id="aiReasoningHint" class="ai-privacy">以 <code>reasoning_effort</code> 原样发送给模型，可填写所用模型支持的任意值；留空不发送，按模型默认。强度越高，思考越久、输出 token 越多。接口不支持时会弹窗提示修改或关闭。对话中途修改会使已缓存的前缀失效，建议在新对话开始时调整。</p>
+          <p id="aiReasoningHint" class="ai-privacy">以 <code>reasoning_effort</code>（Responses 为 <code>reasoning.effort</code>）原样发送给模型。选择常用模型后列出该模型支持的取值并标出默认值，其他模型列出常见取值；也可选「自定义…」填写任意值，选「不发送」则按模型默认。强度越高，思考越久、输出 token 越多。接口不支持时会弹窗提示修改或关闭。对话中途修改会使已缓存的前缀失效，建议在新对话开始时调整。</p>
           <label for="aiProtocol">接口协议</label><select class="field" id="aiProtocol" aria-describedby="aiProtocolHint"><option value="chat">Chat Completions · 兼容接口通用</option><option value="responses">Responses API · OpenAI GPT-6 系列调用工具需要</option></select>
           <p id="aiProtocolHint" class="ai-privacy">多数兼容接口只提供 Chat Completions。OpenAI GPT-6.2 Astra、Sol 和 GPT-6.1 Terra 只能通过 Responses API 调用工具；使用 Responses 时对话不保存在服务商处（store:false），思考内容以加密形式随后续请求回传。两种协议使用同一个 API URL，路径会自动切换为 /chat/completions 或 /responses。</p>
           <label for="aiMode">修改方式</label><select class="field" id="aiMode"><option value="tools" selected>工具调用 · 模型需支持 tools</option><option value="json">通用模式 · 结构化指令</option></select>
@@ -130,7 +130,7 @@
         <div id="aiAttachments" class="ai-attachments"></div>
         <textarea id="aiPrompt" placeholder="描述你的想法，AI 会直接修改画布…" rows="3" aria-label="发送给 AI 的消息" maxlength="20000"></textarea>
         <div class="ai-composer-actions"><button type="button" class="btn icon" id="aiAttach" title="请先启用模型支持图片输入" aria-label="添加图片" disabled>＋</button><span id="aiInputHint">Enter 发送 · Shift+Enter 换行</span><button type="button" class="btn" id="aiStop" hidden>停止</button><button class="btn primary" id="aiSend" type="submit" aria-label="发送消息">发送 ↑</button></div>
-        <p class="ai-footnote">AI 的每批修改均可用顶部「撤销」恢复 · <span id="appVersion" title="前端资源版本">20261130.11</span></p>
+        <p class="ai-footnote">AI 的每批修改均可用顶部「撤销」恢复 · <span id="appVersion" title="前端资源版本">20261130.12</span></p>
       </form>
       <input id="aiImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
     </aside>
@@ -671,6 +671,6 @@
 <script src="assets/js/ai-stream.js?v=20261128.1"></script>
 <script src="assets/js/ai-markdown.js?v=20261128.4"></script>
 <script src="normal_models.js?v=20261130.11"></script>
-<script src="assets/js/ai.js?v=20261130.11"></script>
+<script src="assets/js/ai.js?v=20261130.12"></script>
 </body>
 </html>
