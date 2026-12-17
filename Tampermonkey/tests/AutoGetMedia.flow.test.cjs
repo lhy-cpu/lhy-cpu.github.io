@@ -2,11 +2,11 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { webcrypto } = require('node:crypto');
+const { createCipheriv, webcrypto } = require('node:crypto');
 const source = fs.readFileSync(process.argv[2] || require('node:path').join(__dirname,'..','AutoGetMedia.user.js'), 'utf8').replace('await runMediaFFmpeg(engineInputs, command.args, report)', 'await globalThis.__testRunner(engineInputs, command.args, report)').replace(/\}\)\(\);\s*$/, `globalThis.api = { parsePlaylist, parseAttributes, makeIv, resolvePlaylist, downloadPlaylist, handleM3u8Download, fetchBytes, requestMedia, checkUrl, inspectFetchResponse, mediaInfo, mediaUrls, initUI, renderResourceTree, downloadMediaResource, processingSettings, selectedSources, markResource, downloadStates };\n})();`);
 const base = 'https://cdn.test/hls/list.m3u8?token=ok';
 const text = lines => '#EXTM3U\n' + lines + '\n#EXT-X-ENDLIST';
-function setup({ready = 'loading', frame = false, block = false} = {}) {
+function setup({ready = 'loading', frame = false, block = false, pageUrl = 'https://page.test/player/watch', crypto = webcrypto} = {}) {
     const ids = new Map(), listeners = {}, saved = [], calls = [], routes = new Map(), blobs = new Map(), engineCalls = [];
     let counter = 0;
     class TestURL extends URL {
@@ -34,7 +34,7 @@ function setup({ready = 'loading', frame = false, block = false} = {}) {
         addEventListener(type, fn) { this.events[type] = fn; }
         getResponseHeader() { return this.contentType; }
     }
-    const location = new TestURL('https://page.test/player/watch');
+    const location = new TestURL(pageUrl);
     const document = { baseURI: location.href, referrer: '', readyState: ready, body: new Element('body'),
         getElementById: id => ids.get(id), createElement: tag => new Element(tag), querySelectorAll: () => [], addEventListener: (type, fn) => { listeners[type] = fn; } };
     const window = { location, addEventListener: (type, fn) => { listeners[type] = fn; }, fetch: async () => new Response('original') };
@@ -42,7 +42,7 @@ function setup({ready = 'loading', frame = false, block = false} = {}) {
     window.top = frame ? {postMessage(data) { calls.push({message:data}); }} : window;
     window.parent = window.top;
     const context = vm.createContext({__testRunner:async(inputs,args)=>{engineCalls.push({inputs,args});return new Blob(['converted']);},window, document, location, URL:TestURL, Blob, Response, TextDecoder, ReadableStream, Uint8Array, ArrayBuffer, console: {log(){}, warn(){}, error(){}},
-        crypto:webcrypto, XMLHttpRequest:XHR, GM_getValue:() => block, GM_setValue(){}, ProgressEvent: class {},
+        crypto, XMLHttpRequest:XHR, GM_getValue:() => block, GM_setValue(){}, ProgressEvent: class {},
         setTimeout:(fn, ms) => { if (ms < 3000) return setTimeout(fn, 0); }, navigator:{clipboard:{writeText:async()=>{}}},
         GM_xmlhttpRequest: options => {
             calls.push(options);
@@ -87,6 +87,38 @@ test('ordinary HLS download also honors selected output format',async()=>{
  await env.api.downloadMediaResource(base,{});
  assert.equal(env.engineCalls.length,1);assert.match(env.saved[0].name,/\.mp4$/);
 });
+
+for (const [protocol, crypto] of [['https', webcrypto], ['http', {}]]) {
+    test(`AES-128 HLS saves decrypted segments in order on ${protocol}`, async () => {
+        const env = setup({pageUrl: `${protocol}://page.test/player/watch`, crypto});
+        const playlist = `${protocol}://cdn.test/hls/aes.m3u8`;
+        const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+        const keyUrl = new URL('key.bin', playlist).href;
+        const plaintexts = [Buffer.from('first segment'), Buffer.alloc(32, 0x47)];
+        env.routes.set(playlist, {body: text([
+            '#EXT-X-MEDIA-SEQUENCE:42',
+            '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"',
+            '#EXTINF:1,', 'a.ts',
+            '#EXTINF:1,', 'b.ts',
+        ].join('\n'))});
+        env.routes.set(keyUrl, {body: key});
+        for (const [index, name] of ['a.ts', 'b.ts'].entries()) {
+            const iv = Buffer.alloc(16);
+            iv.writeUInt32BE(42 + index, 12);
+            const cipher = createCipheriv('aes-128-cbc', key, iv);
+            const ciphertext = Buffer.concat([cipher.update(plaintexts[index]), cipher.final()]);
+            env.routes.set(new URL(name, playlist).href, {body: ciphertext});
+        }
+
+        await env.api.downloadMediaResource(playlist, {});
+
+        assert.equal(env.calls.filter(call => call.url === keyUrl).length, 1);
+        assert.equal(env.saved.length, 1);
+        assert.equal(env.saved[0].name, 'aes.ts');
+        assert.deepEqual(await bytes(env.saved[0].blob), [...Buffer.concat(plaintexts)]);
+    });
+}
+
 test('resource marking is exclusive per URL and the mixer is placed below the list',()=>{
  const env=setup({ready:'complete'});const url='https://cdn.test/movie.mp4';env.api.checkUrl(url);env.api.renderResourceTree();
  const wrapper=env.ids.get('agm-list-wrapper');assert.equal(wrapper.children[1],env.ids.get('agm-mixer'));
