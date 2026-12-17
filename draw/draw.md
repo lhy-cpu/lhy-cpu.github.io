@@ -24,7 +24,7 @@ FlowSketch 会补齐部分缺省字段，但 AI 应尽量输出完整字段，�
 
 ```json
 {
-  "version": 12,
+  "version": 13,
   "name": "项目名称",
   "canvas": {
     "width": 1400,
@@ -44,7 +44,7 @@ FlowSketch 会补齐部分缺省字段，但 AI 应尽量输出完整字段，�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `version` | number | 当前格式版本固定为 `12`。 |
+| `version` | number | 当前格式版本为 `13`。12 及更早版本的文件仍可导入，打开时自动升级；13 只新增了可选的 `lineHeight` 和 `underline`，旧版编辑器打开 13 版文件时会忽略这两项。 |
 | `name` | string | 文件列表和导出文件名使用的项目名称。 |
 | `canvas.width` | number | 画布宽度，编辑器限制为 200-6000。常用 1200-1800。 |
 | `canvas.height` | number | 画布高度，编辑器限制为 200-6000。常用 700-1200。 |
@@ -118,6 +118,8 @@ FlowSketch 会补齐部分缺省字段，但 AI 应尽量输出完整字段，�
 | `groupId` | 所属组合 ID；未组合时为 `null`。必须与顶层 `groups` 中的记录一致。 |
 | `fontWeight` | 界面常用 400、600、700、800。 |
 | `italic` | 是否使用斜体。 |
+| `underline` | 可选，是否给文字加下划线。 |
+| `lineHeight` | 可选，行高倍数（0.5–5），缺省为 1.25。 |
 | `strokeWidth` | 0-12。普通节点建议 1-3。 |
 | `radius` | 圆角半径；对 `basicShape` 的矩形有效。 |
 | `align` | `left`、`center`、`right`。 |
@@ -493,7 +495,7 @@ AI 生成图时建议直接从一个基础调色板取色，并保证同一语�
 
 ```json
 {
-  "version": 12,
+  "version": 13,
   "name": "三阶段处理流程",
   "canvas": {
     "width": 1100,
@@ -678,7 +680,7 @@ AI 生成图时建议直接从一个基础调色板取色，并保证同一语�
 生成最终 JSON 前逐项确认：
 
 - JSON 可被严格解析，不含注释、尾随逗号、`NaN` 或 `undefined`。
-- `version` 为 12，`canvas`、`elements` 和 `groups` 存在。
+- `version` 为 13，`canvas`、`elements` 和 `groups` 存在。
 - 所有 `id` 唯一，连接线引用的 ID 都存在。
 - `shapeKind`、`route`、`align`、`vAlign` 和连接边枚举值合法。
 - 所有元素的边界都在画布内，且给阴影和描边留有余量。

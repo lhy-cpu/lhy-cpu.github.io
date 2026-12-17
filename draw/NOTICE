@@ -24,6 +24,12 @@ canvas rendering. html2canvas is distributed under the MIT License. Its
 complete license text is preserved at assets/vendor/html2canvas.LICENSE, and
 its upstream project is https://github.com/niklasvh/html2canvas.
 
+assets/js/pptx-shapes.js contains the preset shape geometry definitions of
+ECMA-376 Part 1, Office Open XML File Formats (presetShapeDefinitions.xml),
+Copyright Ecma International, converted to a compact form. Ecma International
+permits copying and distribution of the standard for implementing it. The PPTX
+importer uses these definitions to draw PowerPoint preset shapes.
+
 The FlowSketch interface embeds an unmodified copy of
 HarmonyOS_Sans_SC_Regular.ttf, copyright 2021 Huawei Device Co., Ltd. The font
 is bundled and redistributed under the HarmonyOS Sans Fonts License Agreement.

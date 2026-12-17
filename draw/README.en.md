@@ -30,7 +30,7 @@ This diagram uses a 16:9 canvas and was drawn and exported with the FlowSketch o
 - 120 built-in color themes that can be applied to the entire drawing or only the current selection
 - Undo, redo, copy, paste, a canvas context menu, and common keyboard shortcuts
 - Layered picking for overlapping elements: click again at the same spot to select the next layer down, or right-click › Select Precisely to pick and preview a layer by name; dragging a selected element never re-selects the one above it
-- Native PPTX, SVG, PNG, and JSON export
+- Native PPTX, SVG, PNG, and JSON export; PPTX import that restores FlowSketch exports as editable elements
 - Multi-file browser storage, drag-and-drop import, and autosave
 - Optional AI assistant with canvas editing, streaming responses, tool calling, and image input
 
@@ -66,6 +66,9 @@ Project backups and rendered deliverables use different entry points, as listed 
 PPTX preserves canvas dimensions and exports current geometry to a single slide; pixel-identical rendering is not guaranteed:
 
 - **Native primitives**: basic shapes, text, token cells and 3D faces, and straight/orthogonal/curved paths remain editable; images use picture objects. Connector geometry survives, but browser endpoint-binding behavior is not guaranteed in PowerPoint.
+- **SVG pictures**: SVG pictures that fill their frame and use no colour keying export as native SVG (vector in PowerPoint 2016 and later) with a PNG fallback for older versions; crop and flip are applied by PowerPoint. Other pictures still export as PNG.
+- **Line height and underline**: an element’s line height converts to a spacing percentage based on PowerPoint’s single spacing of about 1.2 × the font size, and underline exports as a single underline.
+- **Font sizes**: text and equations export at 0.75 pt per canvas pixel, the same scale as shape geometry, so text appears at the same size in PowerPoint as on the canvas. Computers without HarmonyOS Sans SC substitute another font (such as Calibri or Microsoft YaHei), which can change glyph widths and line breaks slightly; install the font from `assets/vendor/harmonyos-sans` for a closer match.
 - **Corners and shadows**: rectangular corner radii and ordinary shape outer shadows use native effects.
 - **Four-corner gradients**: PNG texture fills clipped to native outlines replace the old center solid color. Geometry, text, and outlines stay editable, but the texture cannot be edited as four individual gradient corners.
 - **Formulas**: supported structures become native Office Math (OMML) with transparent PNG compatibility fallbacks. Unsupported formulas remain whole pictures and are counted in the export notification. Native equations use Cambria Math, so typography, spacing, and wrapping can differ.
@@ -79,6 +82,8 @@ If members are interleaved with outside objects, export pauses for three choices
 3. **Cancel export**: download nothing and optionally adjust canvas layers first.
 
 The choice affects only that PPTX, not the canvas. Without interleaving conflicts, original groups and order are retained directly.
+
+Exported PPTX files carry the FlowSketch element data of every shape as PowerPoint shape tags. Tags are invisible on the slide and survive saving in PowerPoint; [PPTX import](#pptx-import) uses them to restore editable elements. Image elements also store the original picture so crops can be restored, which makes files larger.
 
 Import the [native formula example](examples/native-math.json) to inspect seven expected native equations and one picture fallback. On 2026-10-30, local browser exports were checked in macOS PowerPoint for opening, equation editing state, corners/gradients/shadows, pictures/tokens, native groups, and both conflict-choice branches. This does not prove pixel fidelity for every parameter combination or replace separate Windows PowerPoint, WPS, and Keynote acceptance. Automated tests alone do not prove desktop editability.
 
@@ -122,6 +127,23 @@ Click **“文件” (Files)** in the upper-right corner to open the file list. 
 - By default, FlowSketch prompts for cleanup when total storage reaches 10 MB or the library reaches 100 files. Both limits are configurable in the file list.
 
 On first use of the new file library, a project saved by an older version in `localStorage` is migrated automatically into an independent file.
+
+**Format version**: the project format is now version 13. Compared with version 12 it only adds two optional text fields, line height (`lineHeight`) and underline (`underline`).
+- JSON, ZIP and library projects of version 12 and earlier, and PPTX files exported by earlier releases, open as before and are upgraded to version 13 without content changes.
+- Version 12 editors can open version 13 files: line height and underline are ignored and shown with the default style; saving there keeps both fields, so they still apply when the file returns to the current editor.
+- When a file from a newer release is imported, the import notice says that new features may not display.
+
+### PPTX import
+
+> **Early preview**: PPTX import is in an early validation stage, and complex files may not match PowerPoint exactly. Please report problems in [GitHub Issues](https://github.com/lhy-cpu/Drawer_Engine_AI/issues), ideally with a sample file.
+
+Use **“从文件导入” (Import from file)** in the JSON window, or drop a `.pptx` onto the page. Legacy binary `.ppt` files must first be saved as `.pptx` in PowerPoint.
+
+- **Page selection**: multi-slide decks first list every slide (title, object count, hidden state). Choose the slides to import; visible slides are selected by default. Each slide becomes an independent file. Files that use a master, layouts or a theme open this window even when they have a single slide.
+- **PPTX exported by FlowSketch**: the element data stored at export time restores connectors and their bindings, token grids, four-corner gradients, image crops, formula LaTeX, groups, hidden elements and canvas settings. Changes made later in PowerPoint take precedence: moving, resizing, rotating, text, fill/line/text colours, line width, font size, bold/italic, alignment, shape type, replaced pictures, and native equations edited in PowerPoint (Office Math is converted back to editable LaTeX). Shapes duplicated in PowerPoint become new elements and deleted shapes are not imported; connectors and token grids follow translation only.
+- **Other PPTX files (for example, made by hand in PowerPoint or using a design theme)**: text formatting is inherited shape → layout placeholder → master placeholder → master title/body/other text style → presentation default → theme, and fills, lines and text box properties follow the placeholder chain too. “Shrink text on overflow” uses the saved scale or an estimate, and all-caps text is converted to upper case; line spacing (multiple or exact points), space before/after and underline are kept, bullets, multi-level numbering and indents become text prefixes and spaces, and bullets from symbol fonts (Wingdings and the like) map to the matching Unicode characters. Imported content includes preset shapes, text boxes and placeholder text, theme colours and fonts, pictures (including crop, flip and transparency; SVG originals are preferred and bitmaps embedded in EMF/WMF are recovered), connectors and their endpoint bindings, groups, tables and native equations. Tables become cell rectangles plus thin rectangles for borders in one group; the 74 built-in table styles and custom styles in the file restore header, first/last column, total row, banding and border colours. SmartArt imports from the layout PowerPoint saved, as ordinary grouped shapes; charts become a dashed placeholder naming the chart type and title. Linear gradients become four-corner gradients; freeform shapes become SVG pictures with their text as a separate text element on top. Graphics on masters and layouts follow PowerPoint’s “hide background graphics” setting and are placed at the bottom, locked and grouped as “母版” (master); the import window can turn this off. Gradient or picture backgrounds become locked bottom elements. Unfilled template placeholders are skipped. When paragraphs in one text box are formatted differently, each becomes its own text element stacked where PowerPoint places it and grouped with the original shape; mixed formatting inside one paragraph still uses its first run. Rotated vertical text becomes a rotated text element, and East Asian vertical text is approximated by one character per line. Video and ink are not imported; shapes FlowSketch has import as editable basic shapes by default; for those it draws differently from PowerPoint (stars, arrows, braces and the like, plus adjusted shapes) the import window shows how many there are and can draw them exactly as in PowerPoint instead. The other ~150 PowerPoint preset shapes are drawn exactly as SVG pictures from the ECMA-376 geometry definitions (including adjustment values, flips and rotation), with their text placed in the shape’s text area; the shape library loads only when a PPTX is imported. Such pictures stay vectors when exported to PPTX again (see SVG pictures below). Radial gradients and pattern fills are approximated. The import notice reports how many items were approximated or skipped.
+- **Masters are not kept**: masters, layouts and themes are flattened into ordinary elements on import, and the import window says so. Exporting PPTX from FlowSketch afterwards does not keep the original master, layouts or theme.
+- Font sizes use the same conversion as export (1 pt = 4/3 px), so text keeps the same proportion to shapes as in PowerPoint. Early FlowSketch exports without element data are still read with their original 1 pt = 1 px ratio.
 
 ## Shortcuts
 

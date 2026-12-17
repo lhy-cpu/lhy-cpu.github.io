@@ -2,12 +2,13 @@
   'use strict';
   const TYPES = ['basicShape', 'text', 'note', 'token', 'tokenGrid', 'formula', 'connector', 'image'];
   const SHAPES = ['rect', 'ellipse', 'diamond', 'triangle', 'rightTriangle', 'parallelogram', 'trapezoid', 'pentagon', 'hexagon', 'star5', 'heart', 'cross', 'foldedRect', 'arrowRight', 'arrowLeft', 'arrowUp', 'arrowDown', 'arrowBoth', 'chevron', 'notchedArrow', 'braceLeft', 'braceRight'];
-  const COMMON = ['x', 'y', 'w', 'h', 'rotation', 'opacity', 'visible', 'locked', 'text', 'fontSize', 'fontWeight', 'fontFamily', 'textColor', 'fill', 'stroke', 'strokeWidth', 'radius', 'align', 'vAlign', 'textOffsetX', 'textOffsetY', 'padding', 'dash', 'shadow', 'italic', 'colorMode', 'gradientColors'];
+  const COMMON = ['x', 'y', 'w', 'h', 'rotation', 'opacity', 'visible', 'locked', 'text', 'fontSize', 'fontWeight', 'fontFamily', 'textColor', 'fill', 'stroke', 'strokeWidth', 'radius', 'align', 'vAlign', 'textOffsetX', 'textOffsetY', 'padding', 'dash', 'shadow', 'italic', 'underline', 'lineHeight', 'colorMode', 'gradientColors'];
   const GRID = ['rows', 'cols', 'depthCount', 'cellW', 'cellH', 'gapX', 'gapY', 'extrude', 'stackX', 'stackY', 'token3d', 'colorMode', 'colorChannels', 'cellColors', 'cellColorIndex', 'gradientEditLayer', 'gradientLayers'];
   const CONNECTOR = ['x', 'y', 'fromX', 'fromY', 'toX', 'toY', 'fromId', 'toId', 'fromSide', 'toSide', 'route', 'stroke', 'strokeWidth', 'dash', 'arrowEnd', 'arrowStart', 'visible', 'locked', 'routeBias', 'routePoints', 'curveControls', 'curveControlVersion', 'arrowStartStyle', 'arrowEndStyle', 'arrowWidth', 'arrowLength'];
+  const ELEMENT_BUDGET = 2000;
   const CANVAS = ['width', 'height', 'bg', 'grid', 'gridSize', 'snap', 'theme'];
-  const BOOL = ['visible', 'locked', 'dash', 'shadow', 'token3d', 'arrowEnd', 'arrowStart', 'grid', 'snap', 'italic', 'displayMode', 'flipX', 'flipY'];
-  const NUMBERS = {x:[-100000,100000],y:[-100000,100000],w:[1,20000],h:[1,20000],rotation:[-360,360],opacity:[0,1],fontSize:[8,200],fontWeight:[100,900,true],strokeWidth:[0,Infinity],radius:[0,10000],padding:[0,1000],textOffsetX:[-20000,20000],textOffsetY:[-20000,20000],fromX:[-100000,100000],fromY:[-100000,100000],toX:[-100000,100000],toY:[-100000,100000],rows:[1,100,true],cols:[1,100,true],depthCount:[1,20,true],cellW:[4,200],cellH:[4,200],gapX:[0,200],gapY:[0,200],extrude:[0,200],stackX:[0,200],stackY:[0,200],width:[200,6000],height:[200,6000],gridSize:[5,100,true],theme:[0,119,true],cellColorIndex:[0,9999,true],gradientEditLayer:[0,19,true],curveControlVersion:[2,2,true],colorTolerance:[0,255,true],arrowWidth:[4,100],arrowLength:[4,100]};
+  const BOOL = ['visible', 'locked', 'dash', 'shadow', 'token3d', 'arrowEnd', 'arrowStart', 'grid', 'snap', 'italic', 'underline', 'displayMode', 'flipX', 'flipY'];
+  const NUMBERS = {x:[-100000,100000],y:[-100000,100000],w:[1,20000],h:[1,20000],rotation:[-360,360],opacity:[0,1],fontSize:[8,200],fontWeight:[100,900,true],strokeWidth:[0,Infinity],radius:[0,10000],padding:[0,1000],lineHeight:[0.5,5],textOffsetX:[-20000,20000],textOffsetY:[-20000,20000],fromX:[-100000,100000],fromY:[-100000,100000],toX:[-100000,100000],toY:[-100000,100000],rows:[1,100,true],cols:[1,100,true],depthCount:[1,20,true],cellW:[4,200],cellH:[4,200],gapX:[0,200],gapY:[0,200],extrude:[0,200],stackX:[0,200],stackY:[0,200],width:[200,6000],height:[200,6000],gridSize:[5,100,true],theme:[0,119,true],cellColorIndex:[0,9999,true],gradientEditLayer:[0,19,true],curveControlVersion:[2,2,true],colorTolerance:[0,255,true],arrowWidth:[4,100],arrowLength:[4,100]};
   const ENUMS = {shapeKind:SHAPES,align:['left','center','right'],vAlign:['top','center','bottom'],route:['straight','orthogonal','curve'],fromSide:['left','right','top','bottom'],toSide:['left','right','top','bottom'],fit:['cover','contain'],colorMode:['solid','cells','gradient'],routeBias:['horizontal','vertical'],arrowStartStyle:['none','triangle','stealth','open','diamond','circle'],arrowEndStyle:['none','triangle','stealth','open','diamond','circle']};
   const fail = message => { throw new Error('AI 编辑无效：' + message); };
   function record(value, label) {
@@ -171,8 +172,8 @@
         let g=project.groups.find(g=>g.id===operation.id);
         if(!g){if(project.elements.some(e=>e.id===operation.id))fail('组合 ID 与元素重复');if(!Object.hasOwn(changes,'memberIds'))fail('新组合需要 memberIds');g={id:operation.id,name:'组合',memberIds:[],autoStack:false,stackX:12,stackY:12};project.groups.push(g);}
         if(Object.hasOwn(changes,'memberIds')){
-          list(changes.memberIds,500,'组合成员');
-          if(!Array.isArray(changes.memberIds)||changes.memberIds.length>500||new Set(changes.memberIds).size!==changes.memberIds.length)fail('组合成员数无效或重复');
+          list(changes.memberIds,ELEMENT_BUDGET,'组合成员');
+          if(!Array.isArray(changes.memberIds)||changes.memberIds.length>ELEMENT_BUDGET||new Set(changes.memberIds).size!==changes.memberIds.length)fail('组合成员数无效或重复');
           for(const member of changes.memberIds){id(member);const e=project.elements.find(e=>e.id===member);if(!e||e.type==='connector')fail('组合成员不存在或是连接线');}
           for(const e of project.elements)if(e.groupId===g.id)e.groupId=null;
           for(const other of project.groups)if(other!==g)other.memberIds=other.memberIds.filter(member=>!changes.memberIds.includes(member));
@@ -187,8 +188,8 @@
       else {project.elements=[];project.groups=[];}
     }
     for(const g of project.groups)if(g.autoStack&&stacked.has(g.id)){const members=project.elements.filter(e=>g.memberIds.includes(e.id)),first=members[0];members.forEach((e,i)=>{if(!e.locked){e.x=first.x+i*g.stackX;e.y=first.y-i*g.stackY;}});}
-    if(project.groups.length>Math.max(500,(snapshot.groups||[]).length))fail('组合数量超过预算');
-    if(project.elements.length>Math.max(500,initialCount)) fail('元素数量超过预算');
+    if(project.groups.length>Math.max(ELEMENT_BUDGET,(snapshot.groups||[]).length))fail('组合数量超过预算');
+    if(project.elements.length>Math.max(ELEMENT_BUDGET,initialCount)) fail('元素数量超过预算');
     if(budget(project.elements)>Math.max(10000,initialBudget)) fail('Token 总绘制单元超过预算');
     for(const e of project.elements) if(e.type==='connector'&&touched.has(e.id)) for(const key of ['from','to']) if(e[key+'Id']) { const target=project.elements.find(n=>n.id===e[key+'Id']);if(!target||target.type==='connector')fail('连接线引用不存在或引用连接线'); }
     return project;
@@ -274,9 +275,9 @@
       addTypes:TYPES.slice(),
       elementFields:Object.fromEntries([...TYPES,'image','group'].map(type=>[type,[...new Set(allowed(type))]])),
       fields,canvasFields:CANVAS.slice(),
-      groupFields:{name:{type:'string',maxLength:200},memberIds:{type:'array',maxItems:500,uniqueItems:true,items:identifier},autoStack:{type:'boolean'},stackX:{type:'number',minimum:-200,maximum:200},stackY:{type:'number',minimum:-200,maximum:200}},
+      groupFields:{name:{type:'string',maxLength:200},memberIds:{type:'array',maxItems:ELEMENT_BUDGET,uniqueItems:true,items:identifier},autoStack:{type:'boolean'},stackX:{type:'number',minimum:-200,maximum:200},stackY:{type:'number',minimum:-200,maximum:200}},
       operationFields:{add:['op','element'],update:['op','id','changes'],delete:['op','id'],canvas:['op','changes'],rename:['op','name'],clear:['op'],group:['op','id','changes'],ungroup:['op','id']}
     };
   }
-  root.FlowSketchAIEngine=Object.freeze({apply,describe,changes,contract});
+  root.FlowSketchAIEngine=Object.freeze({apply,describe,changes,contract,ELEMENT_BUDGET});
 })(typeof window==='undefined'?globalThis:window);
