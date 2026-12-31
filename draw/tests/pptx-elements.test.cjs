@@ -2,11 +2,12 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const fflate=require('../assets/vendor/fflate.min.js'),paint=require('../assets/js/connector-paint.js');
 const fixtures=require('./fixtures/pptx-projects.cjs');
+require('../assets/js/image-editor.js');const images=globalThis.FlowSketchImages;
 const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
 async function build(project,groupMode){
   project=JSON.parse(JSON.stringify(project));
   const rasterized=[];
-  const context={project,normalizedFromVersion:12,Uint8Array,canvas:{querySelectorAll:()=>[]},clamp:(value,min,max)=>Math.max(min,Math.min(max,value)),el:id=>project.elements.find(element=>element.id===id),window:{fflate,FlowSketchConnectorPaint:paint,FlowSketchImages:{rasterize:async element=>{rasterized.push(element);return 'data:image/png;base64,AA=='}}},dataUrlBytes:()=>({mime:'image/png',bytes:new Uint8Array([0])})};
+  const context={project,normalizedFromVersion:12,Uint8Array,canvas:{querySelectorAll:()=>[]},clamp:(value,min,max)=>Math.max(min,Math.min(max,value)),el:id=>project.elements.find(element=>element.id===id),window:{fflate,FlowSketchConnectorPaint:paint,FlowSketchImages:{...images,ensureSourceSize:async element=>{if(!element.imageWidth){element.imageWidth=240;element.imageHeight=120}},rasterize:async element=>{rasterized.push(element);return 'data:image/png;base64,AA=='}}},dataUrlBytes:()=>({mime:'image/png',bytes:new Uint8Array([0])})};
   const helpers=html.slice(html.indexOf('  function tokenMetrics('),html.indexOf('  function tokenMarkup('));
   const connectors=html.slice(html.indexOf('  function points('),html.indexOf('  function arrowMarkerSpec('));
   const sceneBuilder=html.slice(html.indexOf('  function pptxFormulaItem('),html.indexOf('  async function exportPPTX('));
@@ -39,7 +40,8 @@ test('four-corner fills use clipped picture fills on native shapes with separate
   assert.equal(gradient.type,'shape');assert.ok(gradient.fillMediaKey);assert.equal(gradient.shadow,true);
   assert.equal(rasterized.length,1);assert.match(decodeURIComponent(rasterized[0].src),/<svg width="280" height="85" /);
   assert.ok(Object.keys(files).some(name=>/^ppt\/media\/gradient\d+\.png$/.test(name)));
-  assert.match(slide,/<a:blipFill rotWithShape="1"><a:blip r:embed="rId2"/);
+  const blip=slide.match(/<a:blipFill rotWithShape="1"><a:blip r:embed="(rId\d+)"/);assert.ok(blip);
+  assert.match(fflate.strFromU8(files['ppt/slides/_rels/slide1.xml.rels']),new RegExp(`Id="${blip[1]}" Type="[^"]+/image" Target="\\.\\./media/gradient\\d+\\.png"`));
   assert.match(slide,/<a:outerShdw blurRad="38100" dist="38100" dir="5400000"/);
   assert.match(slide,/<a:alpha val="18000"/);assert.match(slide,/<a:t>Gradient \+ shadow<\/a:t>/);
 });
@@ -65,12 +67,18 @@ test('all arrow styles and routes export through real routing and clipping helpe
 });
 test('images keep crop, flip and color-key inputs; token modes expand to native shapes and groups retain members',async()=>{
   const {scene,slide,files,rasterized}=await build(fixtures.media);
-  assert.equal(rasterized.length,8);assert.equal(scene.media.length,8);assert.equal(scene.items.filter(item=>item.type==='image').length,8);
-  assert.equal(rasterized[2].flipX,true);assert.equal(rasterized[2].crop.w,.65);assert.equal(rasterized[3].flipY,true);assert.equal(rasterized[5].transparentColor,'#ffffff');
+  // SVG pictures that fill their frame go out as native SVG plus a PNG fallback; cropped-with-padding and colour-keyed ones are rasterized
+  const pictures=scene.items.filter(item=>item.type==='image'),native=pictures.filter(item=>item.svgKey);
+  assert.equal(pictures.length,8);assert.equal(native.length,4);assert.equal(scene.media.length,12);assert.equal(rasterized.length,8);
+  assert.equal(JSON.stringify(native.map(item=>[item.flipH,item.flipV])),'[[false,false],[false,false],[false,true],[false,false]]');
+  assert.ok(native.every(item=>scene.media.find(m=>m.key===item.svgKey).mime==='image/svg+xml'));
+  const flat=rasterized.filter(e=>e.crop||e.transparentColor);assert.equal(flat[0].flipX,true);assert.equal(flat[0].crop.w,.65);assert.equal(flat[1].transparentColor,'#ffffff');
+  assert.equal(rasterized.filter(e=>e.crop===null).length,4,'fallback PNGs render the whole SVG unflipped and uncropped');
+  assert.equal((slide.match(/<asvg:svgBlip /g)||[]).length,4);assert.match(slide,/<a:xfrm flipV="1">/);
   assert.ok(scene.items.filter(item=>item.type==='path'&&item.closed).length>0);
   assert.equal(scene.items.filter(item=>item.type==='shape').length,92);
   for(const label of ['Grouped A','Grouped B'])assert.match(slide,new RegExp(label));
-  assert.equal(Object.keys(files).filter(name=>name.startsWith('ppt/media/')).length,8);
+  assert.equal(Object.keys(files).filter(name=>name.startsWith('ppt/media/')).length,12);assert.match(files['[Content_Types].xml']?fflate.strFromU8(files['[Content_Types].xml']):'',/Extension="svg" ContentType="image\/svg\+xml"/);
   assert.doesNotMatch(slide,/NaN|Infinity|undefined/);
 });
 test('original groups become named native groups without changing member geometry or internal layer order',async()=>{

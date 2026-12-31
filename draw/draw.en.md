@@ -24,7 +24,7 @@ This specification describes complete project JSON for import, not the browser A
 
 ```json
 {
-  "version": 12,
+  "version": 13,
   "name": "Project name",
   "canvas": {
     "width": 1400,
@@ -44,7 +44,7 @@ This specification describes complete project JSON for import, not the browser A
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `version` | number | The current format version. Always use `12`. |
+| `version` | number | The current format version, `13`. Files of version 12 and earlier still import and are upgraded when opened; 13 only adds the optional `lineHeight` and `underline`, which older editors ignore when they open a version 13 file. |
 | `name` | string | Project name shown in the file list and used for exported filenames. |
 | `canvas.width` | number | Canvas width. The editor UI limits it to 200-6000. Typical range: 1200-1800. |
 | `canvas.height` | number | Canvas height. The editor UI limits it to 200-6000. Typical range: 700-1200. |
@@ -118,6 +118,8 @@ The following fields apply to most element types except `connector`:
 | `groupId` | ID of the true group containing the element, or `null`. It must match a record in top-level `groups`. |
 | `fontWeight` | The UI commonly uses 400, 600, 700, and 800. |
 | `italic` | Whether text is italic. |
+| `underline` | Optional; underlines the text. |
+| `lineHeight` | Optional line height multiplier (0.5–5); 1.25 when omitted. |
 | `strokeWidth` | 0-12. Use 1-3 for most nodes. |
 | `radius` | Corner radius. It affects rectangular `basicShape` elements. |
 | `align` | `left`, `center`, or `right`. |
@@ -493,7 +495,7 @@ When a user applies a theme, the engine recolors elements as follows:
 
 ```json
 {
-  "version": 12,
+  "version": 13,
   "name": "Three-Stage Processing Flow",
   "canvas": {
     "width": 1100,
@@ -678,7 +680,7 @@ When a user applies a theme, the engine recolors elements as follows:
 Before returning the final JSON, confirm all of the following:
 
 - The JSON parses strictly and contains no comments, trailing commas, `NaN`, or `undefined`.
-- `version` is 12, and `canvas`, `elements`, and `groups` exist.
+- `version` is 13, and `canvas`, `elements`, and `groups` exist.
 - Every `id` is unique, and every connector reference points to an existing element.
 - All `shapeKind`, `route`, `align`, `vAlign`, and connector-side enum values are valid.
 - Every element boundary is inside the canvas with room for shadows and outlines.

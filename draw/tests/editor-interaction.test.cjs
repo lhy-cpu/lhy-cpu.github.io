@@ -233,7 +233,7 @@ test('connector selection renders independent length/width handles and guide lin
 test('old connector sizes survive normalization, saving and SVG export without truncation',()=>{
   const elements=[0,1,2,12,30].map(strokeWidth=>({id:'old'+strokeWidth,type:'connector',strokeWidth,arrowEnd:true,fromX:20,fromY:20,toX:180,toY:20}));
   elements.push({id:'custom',type:'connector',strokeWidth:12,arrowWidth:6,arrowLength:8,arrowEnd:true});
-  const context={project:{version:12,elements,groups:[],canvas:{width:600,height:400}},window:{FlowSketchConnectorPaint:connectorPaint},connectorGeometry:(e,a,b)=>({vertices:[a,b],d:'M20,20 L180,20'}),uid:()=> 'unused',clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),connectorArrowStyles:['none','triangle','stealth','open','diamond','circle'],points:e=>({a:{x:e.fromX,y:e.fromY},b:{x:e.toX,y:e.toY}}),pathData:()=> 'M20,20 L180,20'};
+  const context={FORMAT_VERSION:13,project:{version:12,elements,groups:[],canvas:{width:600,height:400}},window:{FlowSketchConnectorPaint:connectorPaint},connectorGeometry:(e,a,b)=>({vertices:[a,b],d:'M20,20 L180,20'}),uid:()=> 'unused',clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),connectorArrowStyles:['none','triangle','stealth','open','diamond','circle'],points:e=>({a:{x:e.fromX,y:e.fromY},b:{x:e.toX,y:e.toY}}),pathData:()=> 'M20,20 L180,20'};
   vm.createContext(context);
   const normalize=html.slice(html.indexOf('  function normalizeExtra(){'),html.indexOf('  function defaultGradientLayer('));
   vm.runInContext(arrowHelpers+'\n'+normalize+'\nnormalizeExtra();',context);
@@ -324,6 +324,13 @@ function sanitizeHarness(project){
   return context.api;
 }
 const injected='red"><img src=x onerror=alert(1)>';
+test('format 13 text fields are optional and sanitised, so format 12 files load unchanged',()=>{
+  const api=sanitizeHarness({});
+  const old={type:'text',text:'v12',fontSize:20};api.sanitizeElement(old);assert.ok(!('lineHeight' in old)&&!('underline' in old),'format 12 elements gain no new fields');
+  const e={type:'text',text:'v13',lineHeight:'1.6',underline:true};api.sanitizeElement(e);assert.deepEqual([e.lineHeight,e.underline],[1.6,true]);
+  const bad={type:'text',lineHeight:99,underline:'yes'};api.sanitizeElement(bad);assert.deepEqual([bad.lineHeight,bad.underline],[5,false]);
+  assert.match(html,/const FORMAT_VERSION=13;/);assert.match(html,/function normalizeExtra\(\)\{project\.version=FORMAT_VERSION;/);
+});
 test('imported colours, numbers, fonts and enums cannot carry markup into the editor',()=>{
   const api=sanitizeHarness({});
   for(const ok of ['#fff','#eff6ff','#11223344','transparent','navy','rgb(16, 185, 129)','hsl(0 0% 20% / .5)'])assert.equal(api.safeCSSColor(ok,'#000000'),ok);

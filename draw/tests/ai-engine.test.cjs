@@ -35,8 +35,8 @@ test('forward connector references work and deletion freezes current anchor coor
 test('token budget counts the complete batch and existing oversize projects remain editable',()=>{
   assert.throws(()=>apply(fresh(),[add('grid','tokenGrid',{rows:100,cols:100,depthCount:2})]),/预算/);
   assert.throws(()=>apply(fresh(),[add('g1','tokenGrid',{rows:100,cols:60}),add('g2','tokenGrid',{rows:100,cols:60})]),/预算/);
-  const project=fresh();project.elements=Array.from({length:501},(_,i)=>({id:'n'+i,type:'text',text:'old'}));
-  assert.equal(apply(project,[{op:'update',id:'n0',changes:{text:'edited'}}]).elements.length,501);
+  const project=fresh();project.elements=Array.from({length:2001},(_,i)=>({id:'n'+i,type:'text',text:'old'}));
+  assert.equal(apply(project,[{op:'update',id:'n0',changes:{text:'edited'}}]).elements.length,2001);
   assert.throws(()=>apply(project,[add('new')]),/预算/);
   project.elements=[{id:'g',type:'tokenGrid',rows:100,cols:100,depthCount:20}];
   assert.equal(apply(project,[{op:'rename',name:'保留'}]).name,'保留');

@@ -9,7 +9,7 @@ for(const filename of ['draw.md','draw.en.md']){
   test(`${filename}: every JSON example parses and full projects have valid IDs and references`,()=>{
     assert.ok(examples.length>=7);
     for(const project of examples.filter(example=>example.canvas&&Array.isArray(example.elements))){
-      assert.equal(project.version,12);assert.ok(Array.isArray(project.groups));
+      assert.equal(project.version,13);assert.ok(Array.isArray(project.groups));
       const ids=project.elements.map(element=>element.id);assert.equal(new Set(ids).size,ids.length);
       for(const element of project.elements)for(const key of ['fromId','toId'])if(element[key])assert.ok(ids.includes(element[key]));
       for(const group of project.groups)for(const id of group.memberIds){assert.ok(ids.includes(id));assert.equal(project.elements.find(element=>element.id===id).groupId,group.id)}
