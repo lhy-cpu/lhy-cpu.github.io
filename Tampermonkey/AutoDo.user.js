@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Easy Auto Do script
 // @namespace    https://lhy-cpu.github.io
-// @version      2.2.5
+// @version      2.2.6
 // @description  Make it easy to automatically do something.
 // @author       lhy-cpu
 // @match        *://*/*
@@ -142,7 +142,8 @@
                 [
                     {".video-card-ad-small":";display:none;"},
                     {".video-card-ad-small-inner":";display:none;"},
-                    {".strip-ad":";display:none;"}
+                    {".strip-ad":";display:none;"},
+                    {".adcard":";display:none;"}
                 ],
                 "autoAddAttr":[]
             }
