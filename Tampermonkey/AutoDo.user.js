@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Easy Auto Do script
 // @namespace    https://lhy-cpu.github.io
-// @version      2.2.6
+// @version      2.2.7
 // @description  Make it easy to automatically do something.
 // @author       lhy-cpu
 // @match        *://*/*
@@ -143,7 +143,9 @@
                     {".video-card-ad-small":";display:none;"},
                     {".video-card-ad-small-inner":";display:none;"},
                     {".strip-ad":";display:none;"},
-                    {".adcard":";display:none;"}
+                    {".adcard":";display:none;"},
+                    {".adblock-tips":";display:none;"},
+                    {".btn-ad":";display:none;"}
                 ],
                 "autoAddAttr":[]
             }
@@ -171,18 +173,23 @@
         return cc;
         //return ;
     };
-
-    let oldadd = EventTarget.prototype.addEventListener;
-    EventTarget.prototype.addEventListener = function (type, ...args) {
-        for (var i = 0; i < configs.preventListeners.length; i++) {
-            if (type == configs.preventListeners[i]) {
-                console.log("Prevent Listener: " + type);
-                return oldadd.call(this, type, ()=>{});
+    var now_el = null;
+    try {
+        let oldadd = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function (type_el, ...args) {
+            now_el = type_el;
+            for (var i = 0; i < configs.preventListeners.length; i++) {
+                if (type_el == configs.preventListeners[i]) {
+                    console.log("Prevent Listener: " + type_el);
+                    return oldadd.call(this, type_el, ()=>{});
+                }
             }
-        }
-        return oldadd.call(this, type, ...args);
+            return oldadd.call(this, type_el, ...args);
+        };
+    } catch (error) {
+        console.warn(`注册 ${now_el} 监听器失败`, error);
+        return;
     };
-
     var u = window.location.hostname;
     var rule = configs.rules.ALL;
     var t_r = configs.rules["*"];
